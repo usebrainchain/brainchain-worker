@@ -226,6 +226,7 @@ Some commands that work:
 ```sh
 --exec 'claude -p --tools "" --strict-mcp-config'   # Claude Code, with its tools and your MCP servers turned off
 --exec 'node examples/openrouter.mjs'               # any OpenRouter model; the script is in this repository, not the npm package
+--exec 'node examples/dot.mjs'                      # any Dot model; the script is in this repository, not the npm package
 --exec 'ollama run llama3.3'                        # a local model
 --exec 'python agent.py' --format json              # your own program
 ```
