@@ -8,6 +8,7 @@ import { BOND_LEAD_SEC } from "./bond.js";
 import { MAX_OVER_WORTH } from "./buy.js";
 import { MAX_WORK_BYTES } from "./exam.js";
 import { usage } from "./cli.js";
+import { scriptOf } from "./work.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const read = (path: string) => readFileSync(join(root, path), "utf8");
@@ -228,6 +229,14 @@ describe("the licence exam in the README and --help", () => {
   it("contains no em dash", () => {
     for (const text of [section, usage("exam"), usage("licence"), usage("papers")]) expect(text).not.toContain("—");
     for (const row of readme.split("\n").filter((line) => /^\| `(exam|licence|papers) /.test(line))) expect(row).not.toContain("—");
+  });
+});
+
+describe("the example scripts", () => {
+  it("are the ones the README's commands run", () => {
+    const run = [...readme.matchAll(/^--exec '([^']+)'/gm)].flatMap(([, command]) => scriptOf(command!) ?? []).filter((script) => script.startsWith("examples/"));
+    const there = readdirSync(join(root, "examples")).filter((name) => name.endsWith(".mjs")).map((name) => `examples/${name}`);
+    expect(run.sort()).toEqual(there.sort());
   });
 });
 
