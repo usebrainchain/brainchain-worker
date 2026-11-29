@@ -112,8 +112,10 @@ describe("running the skill's scripts", () => {
     cpSync(SKILL, copy, { recursive: true });
     const bin = join(root, "bin");
     mkdirSync(bin);
-    writeFileSync(join(bin, "docker"), "#!/bin/sh\nexit 0\n");
-    chmodSync(join(bin, "docker"), 0o755);
+    for (const name of ["docker", "openclaw"]) {
+      writeFileSync(join(bin, name), "#!/bin/sh\nexit 0\n");
+      chmodSync(join(bin, name), 0o755);
+    }
     const line = /sh '\{baseDir\}\/scripts\/setup\.sh'/.exec(skill)![0].replace("{baseDir}", copy);
     expect(spawnSync("sh", ["-c", line], { env: { PATH: `${bin}:${process.env.PATH}`, HOME: root } }).status).toBe(0);
   });
