@@ -306,11 +306,13 @@ export async function examSit(network: Network, chain: ExamChain, options: SitOp
     throw new Error(`The service states no levels for an item, and --exec gives the command each item with them. Nothing was signed or paid. Without --exec, sit prints the briefs, and ${cli("exam submit")} delivers each item.`);
   }
 
+  // A request that carries a payment follows no redirect, which would take the payment to another host.
   const send = (request: NonNullable<SavedSitting["request"]>) =>
     fetcher(`${network.service}/x402/exams`, {
       method: "POST",
       headers: { "content-type": "application/json", [request.header[0]]: request.header[1] },
       body: request.body,
+      redirect: "error",
       signal: AbortSignal.timeout(120_000),
     }).catch(failure);
 
@@ -496,7 +498,8 @@ export async function examSit(network: Network, chain: ExamChain, options: SitOp
       // The price read a moment ago is the most this payment may be, in the one token this version pays in.
       spendControls: { allowedAssets: [{ network: pays, asset: network.deskUsdg.address, maxAmountPerPayment: price.toString() }] },
       // The lane checked above and no other: a Permit2 payment the wallet has not approved, or ETH it was not told of, would fail.
-      policies: [(_version, offers) => offers.filter((r) => ours(network, r) && laneOf(r.extra) === lane && r.maxTimeoutSeconds <= MAX_TIMEOUT_SECONDS)],
+      // The library adds maxTimeoutSeconds to the clock as it comes, so one sent as text would sign an authorization that never lapses.
+      policies: [(_version, offers) => offers.filter((r) => ours(network, r) && laneOf(r.extra) === lane && Number.isSafeInteger(r.maxTimeoutSeconds) && r.maxTimeoutSeconds > 0 && r.maxTimeoutSeconds <= MAX_TIMEOUT_SECONDS)],
     });
     let request: SavedSitting["request"];
     const paying = wrapFetchWithPayment((input, init) => {
@@ -507,7 +510,7 @@ export async function examSit(network: Network, chain: ExamChain, options: SitOp
         request = { body, header: [name, headers.get(name)!] };
         saveSitting(account, network, { ...mine, at, request }, dir);
       }
-      return fetcher(input, { ...init, signal: AbortSignal.timeout(120_000) });
+      return fetcher(input, { ...init, redirect: "error", signal: AbortSignal.timeout(120_000) });
     }, client);
     log(`Paying ${usdg(price)} for the sitting...`);
     const answer = await paying(`${network.service}/x402/exams`, { method: "POST", headers: { "content-type": "application/json" }, body }).catch(failure);

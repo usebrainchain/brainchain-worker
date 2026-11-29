@@ -1,13 +1,16 @@
-import { BaseError, ContractFunctionExecutionError, ContractFunctionRevertedError, encodeErrorResult, InsufficientFundsError, parseAbi, parseEther, parseGwei, type Address, type Hex } from "viem";
+import { BaseError, ContractFunctionExecutionError, ContractFunctionRevertedError, encodeErrorResult, getAddress, InsufficientFundsError, parseAbi, parseEther, parseGwei, type Address, type Hex } from "viem";
 import { describe, expect, it, vi } from "vitest";
 
-import { explainRevert, reason, Status } from "./chain.js";
-import { appeal, Appealed, dispute, Ruled, type DisputeChain, type DisputeTask } from "./dispute.js";
+import { explainRevert, reason, Status, workerId } from "./chain.js";
+import { appeal, Appealed, dispute, isWorkerId, Ruled, type DisputeChain, type DisputeTask } from "./dispute.js";
 import { cli } from "./invoked.js";
 import { MAINNET, TESTNET } from "./network.js";
 
 const WORKER = "0x00000000000000000000000000000000000000c1" as Address;
 const POSTER = "0x00000000000000000000000000000000000000a1" as Address;
+const STRANGER = "0x00000000000000000000000000000000000000b1" as Address;
+/** The payout house: the payee of a task done by a worker that takes its pay in stock. */
+const HOUSE = "0x00000000000000000000000000000000000000d1" as Address;
 const NOW = 1_800_000_000n;
 const TX = `0x${"ab".repeat(32)}` as Hex;
 const APPROVAL = `0x${"cd".repeat(32)}` as Hex;
@@ -27,6 +30,7 @@ function fake(
       status: Status.Graded,
       poster: POSTER,
       payee: WORKER,
+      model: workerId(WORKER),
       accepted: false,
       disputed: false,
       gradedAt: NOW - 60n,
@@ -34,6 +38,8 @@ function fake(
       ruleWindow: 21_600n,
       ...task,
     })),
+    // A staked worker's id is its account.
+    deliverer: vi.fn(async (model: Hex) => getAddress(`0x${model.slice(-40)}`)),
     appealOf: vi.fn(async () => terms),
     appealBond: vi.fn(async () => 1_250_000n),
     bountyBalance: vi.fn(async () => balance),
@@ -59,8 +65,17 @@ describe("dispute", () => {
     expect(lines[0]).toBe(`Disputed the grade on task 7 (it rejected the work): ${TX}`);
   });
 
+  it("disputes for a worker paid in stock, whose task pays the payout house, as the board takes it from the account that delivered", async () => {
+    const chain = fake({ payee: HOUSE });
+    await dispute(MAINNET, chain, 7n, () => {});
+    expect(chain.deliverer).toHaveBeenCalledWith(workerId(WORKER));
+    expect(chain.dispute).toHaveBeenCalledWith(7n);
+  });
+
   it("refuses a stranger, a second dispute, an ungraded task and a closed window", async () => {
-    await expect(dispute(TESTNET, fake({ payee: POSTER }), 7n, () => {})).rejects.toThrow("is neither");
+    await expect(dispute(TESTNET, fake({ payee: POSTER, model: workerId(STRANGER) }), 7n, () => {})).rejects.toThrow(
+      `Only task 7's poster, the account that delivered it or the account it pays can dispute it, and ${WORKER} is none of them.`,
+    );
     await expect(dispute(TESTNET, fake({ disputed: true }), 7n, () => {})).rejects.toThrow("not waiting on a dispute");
     await expect(dispute(TESTNET, fake({ status: Status.Submitted }), 7n, () => {})).rejects.toThrow("not waiting on a dispute");
     await expect(dispute(TESTNET, fake({ gradedAt: NOW - 3_601n }), 7n, () => {})).rejects.toThrow("closed at");
@@ -76,6 +91,15 @@ describe("appeal", () => {
     expect(chain.approveBounty).toHaveBeenCalledWith(1_250_000n);
     expect(chain.appeal).toHaveBeenCalledWith(7n);
     expect(lines[0]).toBe(`Appealed the ruling on task 7 with a 1.25 tUSDG bond: ${TX}`);
+  });
+
+  it("appeals for a worker paid in stock when the ruling refunds the poster, and refuses anyone else", async () => {
+    const chain = fake({ status: Ruled, payee: HOUSE });
+    await appeal(MAINNET, chain, 7n, () => {});
+    expect(chain.appeal).toHaveBeenCalledWith(7n);
+    const stranger = fake({ status: Ruled, payee: HOUSE, model: workerId(STRANGER) });
+    await expect(appeal(MAINNET, stranger, 7n, () => {})).rejects.toThrow("The ruling on task 7 refunds the poster, so only the account that delivered it or the account it pays can appeal it.");
+    expect(stranger.appeal).not.toHaveBeenCalled();
   });
 
   it("leaves the appeal to the poster when the ruling pays the worker", async () => {
@@ -165,6 +189,16 @@ describe("appeal", () => {
     again.approveBounty.mockResolvedValue(undefined);
     again.appeal.mockRejectedValue(new Error("Transaction reverted"));
     await expect(appeal(TESTNET, again, 7n, () => {})).rejects.toThrow(/^Transaction reverted$/);
+  });
+});
+
+describe("isWorkerId", () => {
+  it("reads an id as a staked worker's when it has the shape of an account, as WorkerStaking does", () => {
+    expect(isWorkerId(workerId(WORKER))).toBe(true);
+    expect(isWorkerId(`0x${"0".repeat(64)}`)).toBe(false);
+    // A house model's id is a full 32-byte name, found in the registry.
+    expect(isWorkerId(`0x${"ab".repeat(32)}`)).toBe(false);
+    expect(isWorkerId(`0x01${"0".repeat(22)}${WORKER.slice(2)}`)).toBe(false);
   });
 });
 

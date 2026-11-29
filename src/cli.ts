@@ -22,7 +22,7 @@ import { buildCall, caseURI, createProposals, proposal, propose } from "./propos
 import { relayPrice } from "./relay.js";
 import { deliveries, deliveriesAfterJoin, deliveriesLeft, ethNeeded, flightLine, gasHelp, gasLine, hireable, joinLimits, shortOfGas, shortOfStake, snapshot, stake, unapplied, usdg, wallet, when } from "./standing.js";
 import { openStore, privateDir, readStakeMoves, readWatched, saveStakeMove, stateDir, writeWatched } from "./state.js";
-import { clearKeyFromEnvironment, expandHome, keyConfigured, keyText, refuseReadableKeyFile, writeKeyFile } from "./key.js";
+import { clearKeyFromEnvironment, expandHome, keyConfigured, keyText, refuseReadableKeyFile, takeHandoff, writeKeyFile } from "./key.js";
 import { createCreditChain, credit } from "./credit.js";
 import { appeal, createDisputeChain, dispute } from "./dispute.js";
 import { createExamChain, examFacts, examInfo, examSit, examStatus, examSubmit, licences, papers, type SitOptions } from "./exam.js";
@@ -993,6 +993,7 @@ export function watching(network: Network, address: Address | undefined, veto: b
 }
 
 export async function main(argv: string[]): Promise<void> {
+  takeHandoff();
   const [given, ...rest] = argv;
   const command = canonical(given);
   if (command === undefined || command === "help" || command === "--help" || command === "-h") {

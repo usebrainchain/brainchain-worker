@@ -139,6 +139,24 @@ describe("exit", () => {
     expect(sent).toHaveLength(0);
   });
 
+  it("refuses a fee above 1% or a minimum fee above 0.10, and a fee that would take the whole exit, before sending", async () => {
+    const { chain, sent } = chainWith(5_000_000n);
+    const host = new URL(TESTNET.service).host;
+    for (const [named, line] of [
+      [{ ...terms, feeBps: 101 }, `The BrainChain service at ${host} asks a 1.01% fee for an exit, and this version of brainchain-worker pays at most 1%. Nothing was sent.`],
+      [{ ...terms, feeBps: 10_000 }, `asks a 100% fee for an exit`],
+      [{ ...terms, minFeeUnits: "100001" }, `The BrainChain service at ${host} asks a fee of at least 0.100001 tUSDG for an exit, and this version of brainchain-worker pays a minimum fee of at most 0.10 tUSDG. Nothing was sent.`],
+    ] as const) {
+      await expect(exit(TESTNET, chain, { dry: true, log: () => {}, fetchImpl: fetchWith([], named) })).rejects.toThrow(line);
+    }
+    expect(chain.bountyBalance).not.toHaveBeenCalled();
+    await exit(TESTNET, chain, { dry: true, log: () => {}, fetchImpl: fetchWith([], { ...terms, feeBps: 100, minFeeUnits: "100000" }) });
+    await expect(exit(TESTNET, chain, { amount: "0.1", dry: false, log: () => {}, fetchImpl: fetchWith([], { ...terms, minUnits: "1", minFeeUnits: "100000" }) })).rejects.toThrow(
+      "The desk's 0.10 tUSDG fee would take the whole 0.10 tUSDG, and nothing was sent.",
+    );
+    expect(sent).toHaveLength(0);
+  });
+
   it("will not send while an earlier transaction of the wallet is unmined, since it may be an exit", async () => {
     const { chain, sent } = chainWith(5_000_000n);
     vi.mocked(chain.unmined).mockResolvedValue(1);
@@ -180,10 +198,18 @@ describe("pieces", () => {
     }
   });
   it("refuses a Relay quote that loses more than 3%, or 0.50 USD on a small move", () => {
-    expect(() => checkReturn({ inUsd: 100, outUsd: 95 })).toThrow(/keep 5\.00 USD of 100\.00, more than the 3\.00/);
-    expect(() => checkReturn({ inUsd: 100, outUsd: 97.5 })).not.toThrow();
-    expect(() => checkReturn({ inUsd: 3, outUsd: 2.87 })).not.toThrow();
-    expect(() => checkReturn({ inUsd: 3, outUsd: 2.4 })).toThrow(/0\.50/);
+    const out = 1n;
+    expect(() => checkReturn({ inUsd: 100, outUsd: 95, outAmount: out })).toThrow(/keep 5\.00 USD of 100\.00, more than the 3\.00/);
+    expect(() => checkReturn({ inUsd: 100, outUsd: 97.5, outAmount: out })).not.toThrow();
+    expect(() => checkReturn({ inUsd: 3, outUsd: 2.87, outAmount: out })).not.toThrow();
+    expect(() => checkReturn({ inUsd: 3, outUsd: 2.4, outAmount: out })).toThrow(/0\.50/);
+  });
+  it("refuses a Relay quote whose dollar values are not finite and positive, or that pays out nothing, where the loss check alone would pass it", () => {
+    const goesIn = "Relay's quote has no dollar value for what goes in, so its price cannot be checked";
+    const comesOut = "Relay's quote has no dollar value for what comes out, so its price cannot be checked";
+    for (const inUsd of [Number.NaN, Number.POSITIVE_INFINITY, 0, -1]) expect(() => checkReturn({ inUsd, outUsd: 100, outAmount: 1n }), String(inUsd)).toThrow(goesIn);
+    for (const outUsd of [Number.NaN, Number.POSITIVE_INFINITY, 0, -1]) expect(() => checkReturn({ inUsd: 100, outUsd, outAmount: 1n }), String(outUsd)).toThrow(comesOut);
+    expect(() => checkReturn({ inUsd: 100, outUsd: 99, outAmount: 0n })).toThrow("Relay's quote pays out nothing");
   });
   it("splits Solana USDC between gas and stake", () => {
     expect(split(10_000_000n, 2_000_000n, true)).toEqual({ gas: 2_000_000n, stake: 8_000_000n });

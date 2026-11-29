@@ -47,7 +47,7 @@ describe("resolveNetwork", () => {
     expect(network.zerox).toEqual({
       price: "https://agent.api.0x.org/v1/x402/swap-allowance-holder-price/",
       quote: "https://agent.api.0x.org/v1/x402/swap-allowance-holder-quote/",
-      payment: { chainId: 8453, name: "Base", rpc: "https://mainnet.base.org", usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", price: 10_000n },
+      payment: { chainId: 8453, name: "Base", rpc: "https://mainnet.base.org", usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", price: 10_000n, payTo: "0xb15a55e85FdF5edc41B6c1eaf7813e2c6e6def59" },
     });
     expect(network.proofs).toEqual({
       chainId: 4663,

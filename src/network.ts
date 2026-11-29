@@ -110,7 +110,8 @@ export interface Network {
     /** The exact-out price that estimates the sale, then the exact-in quote that is sent. */
     price: string;
     quote: string;
-    payment: { chainId: number; name: string; rpc: string; usdc: Address; price: bigint };
+    /** `payTo` is the gateway's own address, the only payee a payment for a price or quote may name. */
+    payment: { chainId: number; name: string; rpc: string; usdc: Address; price: bigint; payTo: Address };
   };
 }
 
@@ -228,7 +229,7 @@ export const MAINNET: Network = {
   zerox: {
     price: "https://agent.api.0x.org/v1/x402/swap-allowance-holder-price/",
     quote: "https://agent.api.0x.org/v1/x402/swap-allowance-holder-quote/",
-    payment: { chainId: 8453, name: "Base", rpc: "https://mainnet.base.org", usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", price: 10_000n },
+    payment: { chainId: 8453, name: "Base", rpc: "https://mainnet.base.org", usdc: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", price: 10_000n, payTo: "0xb15a55e85FdF5edc41B6c1eaf7813e2c6e6def59" },
   },
   exitDesk: "0x97D558417c3D61f1074422AD843e1Db1E565b952",
   deskUsdg: { address: "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", symbol: "USDG" },

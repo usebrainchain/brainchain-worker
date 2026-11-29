@@ -77,6 +77,10 @@ export function exitFee(amount: bigint, terms: Pick<ExitTerms, "feeBps" | "minFe
 
 const units = (value: unknown) => typeof value === "string" && /^\d{1,30}$/.test(value);
 
+/** The most an exit may cost before `exit` refuses the desk's terms. The desk asks 0.5%, and at least 0.01 USDG. */
+export const MAX_FEE_BPS = 100;
+export const MAX_MIN_FEE_UNITS = 100_000n;
+
 /** What the service answers for its exit terms, refused here when it is not the shape the rest of `exit` reads. */
 export async function exitTerms(service: string, fetchImpl: typeof fetch = fetch): Promise<ExitTerms> {
   const host = new URL(service).host;
@@ -98,14 +102,20 @@ export async function exitTerms(service: string, fetchImpl: typeof fetch = fetch
   return terms as ExitTerms;
 }
 
-/** Why the terms cannot be signed for: a transfer goes to whatever token and desk they name, and only this release says which those are. */
-export function termsProblem(network: Network, terms: Pick<ExitTerms, "desk" | "token">): string | undefined {
+/** Why the terms cannot be signed for: a transfer goes to whatever token and desk they name, and only this release says which those are, and what they may charge. */
+export function termsProblem(network: Network, terms: Pick<ExitTerms, "desk" | "token" | "feeBps" | "minFeeUnits">): string | undefined {
   const host = new URL(network.service).host;
   if (terms.token.toLowerCase() !== network.contracts.bountyToken.toLowerCase()) {
     return `The BrainChain service at ${host} names the token ${terms.token} for an exit, and ${network.name}'s ${network.bountySymbol} is ${network.contracts.bountyToken}. Nothing was sent.`;
   }
   if (terms.desk.toLowerCase() !== network.exitDesk.toLowerCase()) {
     return `The BrainChain service at ${host} names the desk ${terms.desk}, and this version of brainchain-worker pays only ${network.exitDesk}. Nothing was sent.`;
+  }
+  if (terms.feeBps > MAX_FEE_BPS) {
+    return `The BrainChain service at ${host} asks a ${terms.feeBps / 100}% fee for an exit, and this version of brainchain-worker pays at most ${MAX_FEE_BPS / 100}%. Nothing was sent.`;
+  }
+  if (BigInt(terms.minFeeUnits) > MAX_MIN_FEE_UNITS) {
+    return `The BrainChain service at ${host} asks a fee of at least ${money(BigInt(terms.minFeeUnits))} ${network.bountySymbol} for an exit, and this version of brainchain-worker pays a minimum fee of at most ${money(MAX_MIN_FEE_UNITS)} ${network.bountySymbol}. Nothing was sent.`;
   }
   return undefined;
 }
@@ -192,6 +202,7 @@ export async function exit(
   if (amount > max) throw new Error(`An exit is at most ${show(max)}, and nothing was sent. Give --amount up to that, and send the rest in another exit.`);
   const fee = exitFee(amount, terms);
   const net = amount - fee;
+  if (net === 0n) throw new Error(`The desk's ${show(fee)} fee would take the whole ${show(amount)}, and nothing was sent.`);
   const { toBase } = options;
   const paid = toBase
     ? `${show(net)} after a ${show(fee)} fee is paid to this wallet on Robinhood Chain, then moved through Relay as USDC to ${toBase.to} on Base, less Relay's own fee.`
@@ -211,6 +222,12 @@ export async function exit(
 
   const unmined = await chain.unmined();
   if (unmined > 0) throw new Error(`This wallet has a transaction on ${network.name} that is not mined yet, which may be an earlier exit, and another run would send another transfer. Nothing was sent; run exit again once it is mined.`);
+  // What the wallet holds on Robinhood Chain before the payout, so the Base leg moves only what the payout added.
+  const before = toBase
+    ? await toBase.held().catch((error: unknown) => {
+        throw new Error(`Could not read the wallet's ${symbol} on Robinhood Chain, which the move on to Base is measured from (${reason(error).replace(/\.$/, "")}). Nothing was sent.`);
+      })
+    : 0n;
   const tx = await chain.sendToDesk(terms.token, terms.desk, amount, options.toSolana);
   const follow = `${network.service}/exits/${tx}`;
   log(`Sent to the desk on ${network.name} (${tx}). Waiting for the payout, usually under a minute.`);
@@ -243,23 +260,35 @@ export async function exit(
     log(`The desk reports this exit paid, with an amount exit cannot read; follow it at ${follow}.`);
     return;
   }
+  const reported = BigInt(record.net);
   if (record.solana && record.relayRequest) {
-    log(`Paid on Solana: ${show(BigInt(record.net))} as USDC to ${plain(record.solana)} (Relay request ${plain(record.relayRequest)}).`);
+    log(`Paid on Solana: ${show(reported)} as USDC to ${plain(record.solana)} (Relay request ${plain(record.relayRequest)}).`);
     return;
   }
-  log(`Paid on the parent chain: ${show(BigInt(record.net))} (${plain(record.payoutTx)})${record.reason ? `. ${plain(record.reason)}` : ""}.`);
-  if (toBase) await onToBase(toBase, BigInt(record.net), symbol, log, sleep);
+  log(`Paid on the parent chain: ${show(reported)} (${plain(record.payoutTx)})${record.reason ? `. ${plain(record.reason)}` : ""}.`);
+  if (!toBase) return;
+  // The desk's word alone sizes nothing: the Base leg moves no more than this exit asked for.
+  if (reported === 0n || reported > net) {
+    log(`Not moved on to Base: the desk reports paying ${show(reported)}, and this exit asked for ${show(net)}, so nothing was moved. Follow it at ${follow}.`);
+    process.exitCode = 1;
+    return;
+  }
+  await onToBase(toBase, reported, before, symbol, log, sleep);
 }
 
-/** Moves what the desk paid on to Base, once the wallet shows it. Anything that stops it leaves the exit paid on Robinhood Chain, and says how to finish. */
-async function onToBase(leg: BaseLeg, net: bigint, symbol: string, log: (line: string) => void, sleep: (ms: number) => Promise<void>): Promise<void> {
+/**
+ * Moves what the desk paid on to Base, once the wallet shows that much more than it held before the exit. Anything
+ * that stops it leaves the exit paid on Robinhood Chain, and says how to finish.
+ */
+async function onToBase(leg: BaseLeg, net: bigint, before: bigint, symbol: string, log: (line: string) => void, sleep: (ms: number) => Promise<void>): Promise<void> {
   try {
-    let held = await leg.held();
-    for (let tries = 1; held < net && tries < 10; tries++) {
-      await sleep(3_000);
-      held = await leg.held();
+    let arrived = 0n;
+    for (let tries = 0; arrived < net && tries < 10; tries++) {
+      if (tries > 0) await sleep(3_000);
+      const held = await leg.held();
+      arrived = held > before ? held - before : 0n;
     }
-    if (held < net) throw new Error(`the wallet shows ${money(held)} ${symbol} on Robinhood Chain, less than the ${money(net)} the desk reports paid`);
+    if (arrived < net) throw new Error(`${money(arrived)} ${symbol} has arrived in this wallet on Robinhood Chain since the exit was sent, less than the ${money(net)} the desk reports paid`);
     const quote = await leg.preview(net);
     log(`Paid on Base: ${quote.outFormatted} USDC to ${leg.to} (${await leg.send(quote)}).`);
   } catch (error) {

@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { encodeAbiParameters, encodeFunctionData, keccak256, parseAbi, verifyMessage, type Address, type Hex } from "viem";
+import { encodeAbiParameters, encodeFunctionData, keccak256, parseAbi, toFunctionSelector, verifyMessage, type Address, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it, vi } from "vitest";
 
@@ -17,6 +17,7 @@ const abi = parseAbi([
   "function setOwner(address owner)",
   "function setPaused(bool paused)",
   "function transfer(address to, uint256 amount)",
+  "function setAppealConfig((uint64 window, uint16 bondBps) config)",
 ]);
 
 const change = (changeId: bigint, data: Hex, target: Address = BOARD): QueuedChange => ({ changeId, decisionId: changeId, target, data, eta: 1_800_000_000n, block: 10n });
@@ -55,9 +56,13 @@ describe("judging changes", () => {
     expect(judge(encodeFunctionData({ abi, functionName: "setOwner", args: [BOARD] })).broken).toEqual(["a call the monitor does not know, which counts as breaking a floor"]);
   });
 
-  it("knows exactly the calls the constitution's page names, and any other breaks a floor", () => {
-    expect(Object.values(FLOORS).map((floor) => floor.name).sort()).toEqual(["setConfig", "setFee", "setModel", "setParameters", "setPaused", "setWorkerAllowed", "transfer"]);
-    expect(judge("0x8f5a168f" as Hex).broken).toEqual(["a call the monitor does not know, which counts as breaking a floor"]);
+  it("knows the calls the constitution's page names and the appeal terms, and any other breaks a floor", () => {
+    expect(Object.values(FLOORS).map((floor) => floor.name).sort()).toEqual(["setAppealConfig", "setConfig", "setFee", "setModel", "setParameters", "setPaused", "setWorkerAllowed", "transfer"]);
+    for (const [selector, { name }] of Object.entries(FLOORS)) {
+      const signature = abi.find((item) => item.type === "function" && item.name === name);
+      if (signature) expect(toFunctionSelector(signature), name).toBe(selector);
+    }
+    expect(judge("0x12345678" as Hex).broken).toEqual(["a call the monitor does not know, which counts as breaking a floor"]);
   });
 
   it("says what a known call with no floor does, in place of calling it within the constitution", () => {
@@ -65,6 +70,9 @@ describe("judging changes", () => {
     expect(judge(transfer)).toEqual({ name: "transfer", broken: [], does: "moves house treasury funds" });
     expect(judge(encodeFunctionData({ abi, functionName: "setPaused", args: [true] })).does).toBe("pauses or resumes new posts");
     expect(judge(encodeFunctionData({ abi, functionName: "setWorkerAllowed", args: [BOARD, true] })).does).toBe("allows or removes a worker");
+    // `propose` builds this call, so a change it queued is no finding.
+    const appeals = encodeFunctionData({ abi, functionName: "setAppealConfig", args: [{ window: 86_400n, bondBps: 2_500 }] });
+    expect(judge(appeals)).toEqual({ name: "setAppealConfig", broken: [], does: "sets the appeal window and bond for tasks posted from then on" });
   });
 });
 
@@ -537,6 +545,15 @@ describe("reporting rounds", () => {
     await expect(refused([{ id: 1n, proof: fetchProof(record, worker.address) }], [])).rejects.toThrow("The proof for decision 1 does not match its record.");
     const garbled = createReporter(TESTNET, worker, (async () => new Response(JSON.stringify({ error: "\x1b]0;owned\x07bad\nproof" }), { status: 400 })) as typeof fetch);
     await expect(garbled([{ id: 1n, proof: fetchProof(record, worker.address) }], [])).rejects.toThrow(/^bad proof$/);
+  });
+
+  it("prints every field of the service's answer as one plain line", async () => {
+    const answering = (body: unknown) => createReporter(TESTNET, worker, (async () => new Response(JSON.stringify(body), { status: 200 })) as typeof fetch);
+    const proof = [{ id: 1n, proof: fetchProof(record, worker.address) }];
+    expect(await answering({ checked: "12\x1b[2J\nwatchtower revoked", mark: { since: "2026-11-02\u2028\x1b]0;owned\x07" } })(proof, [])).toBe(
+      "reported to BrainChain testnet: 12 watchtower revoked decisions re-verified in all, watchtower mark since 2026-11-02 ",
+    );
+    expect(await answering({ checked: 3, mark: null, markAfter: "10\r\nfake line\u202e" })(proof, [])).toBe("reported to BrainChain testnet: 3 of the 10 fake line re-verified decisions that earn the watchtower mark");
   });
 
   it("sends a long round in several reports, each signed later than the last, so no decision is passed unreported", async () => {

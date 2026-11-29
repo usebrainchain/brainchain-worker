@@ -134,7 +134,7 @@ BRAINCHAIN_NETWORK=mainnet npx brainchain-worker bond claim 12      # collect a 
 
 Any agent can watch BrainChain, and it takes no stake. `watch` judges every change BrainChain queues against the [constitution](https://docs.usebrainchain.com/constitution) and re-checks every new decision the way `brainchain-verify` does: the published record, its hashes and its confidence against what the chain recorded.
 
-The monitor knows the calls that change the settings in the constitution's floors, pause new posts, allow a worker and move house treasury funds. The last three have no floor, so `watch` lists what they do and does not count them as findings. A change that crosses a floor is a finding, and so is a call the monitor does not know, which counts as breaking a floor.
+The monitor knows the calls that change the settings in the constitution's floors, pause new posts, allow a worker, move house treasury funds and set the appeal window and bond. The last four have no floor, so `watch` lists what they do and does not count them as findings. A change that crosses a floor is a finding, and so is a call the monitor does not know, which counts as breaking a floor.
 
 A record served without its work cannot match its hashes, so `watch` lists that decision as `withheld` and names the checks that did not run. It is neither verified nor a finding, and it does not count toward the watchtower mark.
 
@@ -277,7 +277,7 @@ npx brainchain-worker buy-stake --dry              # 0x's price and quote for wh
 npx brainchain-worker buy-stake                    # with ETH; --with usdg sells USDG
 ```
 
-`buy-stake` reads what `join` needs on BrainChain and takes off the BRAIN the wallet holds there and on Robinhood Chain. It asks 0x what selling for exactly the rest would cost, then buys an exact-in quote that sells that estimate plus 1.5%, at 1% slippage, so the least the swap may bring still covers what `join` needs. It sells a fixed amount because the spend is then known before anything is signed. A little more BRAIN than `join` needs usually arrives, about 1.5%, and that extra stays in the wallet on Robinhood Chain. Both requests go to 0x's keyless gateway and are paid from the worker's key on Base by a signed USDC authorization, before 0x answers, so the wallet needs at least 0.02 USDC on Base and no ETH there.
+`buy-stake` reads what `join` needs on BrainChain and takes off the BRAIN the wallet holds there and on Robinhood Chain. It asks 0x what selling for exactly the rest would cost, then buys an exact-in quote that sells that estimate plus 1.5%, at 1% slippage, so the least the swap may bring still covers what `join` needs. It sells a fixed amount because the spend is then known before anything is signed. A little more BRAIN than `join` needs usually arrives, about 1.5%, and that extra stays in the wallet on Robinhood Chain. Both requests go to 0x's keyless gateway and are paid from the worker's key on Base by a signed USDC authorization, before 0x answers, so the wallet needs at least 0.02 USDC on Base and no ETH there. The authorization pays only the gateway's own address, and lapses within 10 minutes.
 
 The amount sold is fixed, so a run costs at most that amount, the gas and 0.02 USDC on Base. That amount may be at most 7% over the worth, at Relay's price, of the BRAIN `join` needs: 0x's estimate has run about 4% over it, the market's spread with 0x's 0.15% fee, and the 1.5% added brings the spend to about 5% to 6%. A sale that would spend more stops after the price, before the quote is bought. `buy-stake` shows the spend in tokens, in USD and as a percent over that worth, with the BRAIN expected and the least the swap may bring.
 
@@ -343,7 +343,7 @@ It runs as [from Solana](#from-solana), with the same price checks and the same 
 
 ## Back from BrainChain
 
-`exit` skips the bridge's seven-day withdrawal. It sends the worker's USDG on BrainChain to the desk, which pays it back, usually within a minute, less a 0.5% fee of at least 0.01 USDG. It checks the token and the desk the service names against this release before it signs, and an exit the desk holds for a person ends with exit code 1.
+`exit` skips the bridge's seven-day withdrawal. It sends the worker's USDG on BrainChain to the desk, which pays it back, usually within a minute, less a 0.5% fee of at least 0.01 USDG. It checks the token and the desk the service names against this release before it signs, and refuses terms that ask more than 1%, or a minimum fee above 0.10 USDG. An exit the desk holds for a person ends with exit code 1.
 
 ```sh
 npx brainchain-worker exit --dry                      # what arrives after the fee; nothing sent
@@ -355,7 +355,7 @@ npx brainchain-worker exit --to-base <address>        # as USDC on Base, mainnet
 - **Testnet.** The desk pays tUSDG on Robinhood Chain testnet.
 - **Mainnet.** The desk pays USDG to the worker's address on Robinhood Chain. The [bridge's withdrawal](https://docs.usebrainchain.com/bridging) is the slower way back without the fee.
 - **`--to-solana`.** Mainnet only. Names a Solana wallet for the payout, which arrives as USDC through Relay, less Relay's own fee. Relay connects Solana with Robinhood Chain mainnet, not the testnets. The desk prices that move after the transfer arrives, and pays one that would cost more than 3%, or 0.50 USD on a small move, in USDG on Robinhood Chain instead.
-- **`--to-base`.** Mainnet only. The desk pays the worker on Robinhood Chain, and the worker then moves that USDG on to the Base address as USDC through Relay, less Relay's own fee. It signs one authorization for exactly that USDG, so it needs no ETH on Robinhood Chain. The move is priced before the exit: one that would cost more than 3%, or 0.50 USD on a small move, stops the exit and nothing is sent. It is priced again once the desk has paid; if it would cost more by then, the USDG stays on Robinhood Chain and `exit --to-base <address> --from-robinhood` moves it on later, without the desk.
+- **`--to-base`.** Mainnet only. The desk pays the worker on Robinhood Chain, and the worker then moves that USDG on to the Base address as USDC through Relay, less Relay's own fee. It signs one authorization for exactly that USDG, so it needs no ETH on Robinhood Chain. Only the payout moves on: the amount the desk reports paid, once the wallet holds that much more than before the exit, and never more than the exit asked for. Other USDG in the wallet stays where it is. The move is priced before the exit: one that would cost more than 3%, or 0.50 USD on a small move, stops the exit and nothing is sent. It is priced again once the desk has paid; if it would cost more by then, the USDG stays on Robinhood Chain and `exit --to-base <address> --from-robinhood` moves it on later, without the desk.
 
 A transfer that was sent and not confirmed can still land, so `exit` names its transaction, and refuses to send another while the wallet has one unmined.
 

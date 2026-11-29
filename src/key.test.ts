@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { clearKeyFromEnvironment, handoffDir, keyConfigured, keyText, refuseReadableKeyFile, writeKeyFile } from "./key.js";
+import { clearKeyFromEnvironment, handoffDir, keyConfigured, keyText, refuseReadableKeyFile, takeHandoff, writeKeyFile } from "./key.js";
 
 const KEY = `0x${"4f".repeat(32)}`;
 const dir = () => mkdtempSync(join(tmpdir(), "brainchain-worker-"));
@@ -211,7 +211,30 @@ describe("clearKeyFromEnvironment", () => {
   it("refuses a handoff path that is not its own, and removes nothing", () => {
     const victim = keyFile("someone's file");
     expect(() => keyText({ BRAINCHAIN_WORKER_KEY_HANDOFF: victim })).toThrow("for the worker's own use");
+    expect(() => takeHandoff({ BRAINCHAIN_WORKER_KEY_HANDOFF: victim })).toThrow("for the worker's own use");
     expect(existsSync(victim)).toBe(true);
+  });
+
+  it("removes the handoff file when the new image starts, and keeps the key in memory until the run asks for it", () => {
+    const execve = vi.fn<Execve>();
+    clearKeyFromEnvironment(KEY, vi.fn(), { BRAINCHAIN_WORKER_KEY: KEY }, execve as Execve);
+    const next = { ...(execve.mock.calls[0]![2] as NodeJS.ProcessEnv) };
+    const handoff = next.BRAINCHAIN_WORKER_KEY_HANDOFF!;
+    takeHandoff(next);
+    expect(existsSync(handoff)).toBe(false);
+    expect(next.BRAINCHAIN_WORKER_KEY_HANDOFF).toBeUndefined();
+    expect(keyConfigured(next)).toBe(true);
+    expect(keyText(next)).toBe(KEY);
+    // Handed over once: the restarted environment names no key.
+    expect(keyConfigured(next)).toBe(false);
+    expect(keyText(next)).toBeUndefined();
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("removes the handoff file even when it cannot be read", () => {
+    const handoff = join(dir(), `brainchain-worker-key-${"0".repeat(32)}`);
+    writeFileSync(handoff, KEY, { mode: 0o000 });
+    expect(() => takeHandoff({ BRAINCHAIN_WORKER_KEY_HANDOFF: handoff })).toThrow(/EACCES/);
+    expect(existsSync(handoff)).toBe(false);
   });
 });
 
