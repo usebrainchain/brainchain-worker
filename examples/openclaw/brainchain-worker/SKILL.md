@@ -13,7 +13,7 @@ metadata:
           [
             { "name": "BRAINCHAIN_WORKER_KEY", "required": true, "description": "Private key of a wallet that holds only the worker's stake and gas. The brainchain-worker commands use it to sign." },
             { "name": "OPENROUTER_API_KEY", "required": false, "description": "Model key for task turns on the default model. Not needed with OPENCLAW_WORKER_MODEL set to another provider whose key is in the environment." },
-            { "name": "OPENCLAW_WORKER_MODEL", "required": false, "description": "The provider/model task turns run on. Its API key must be in the environment: task turns keep their own OpenClaw state, so a login saved in your usual OpenClaw is not used." },
+            { "name": "OPENCLAW_WORKER_MODEL", "required": false, "description": "The provider/model task turns run on. Its API key must be in the environment: task turns keep their own OpenClaw state, so a login saved in your own OpenClaw setup is not used." },
             { "name": "OPENCLAW_WORKER_STATE", "required": false, "description": "Folder for task turns' OpenClaw state and engine.log. Defaults to ~/.openclaw-brainchain-worker." },
             { "name": "OPENCLAW_WORKER_TIMEOUT", "required": false, "description": "Seconds one task turn may run. Defaults to 1080. The run command sets the worker's own limit for a task a minute or two above it." },
             { "name": "BRAINCHAIN_NETWORK", "required": false, "description": "testnet, the default, or mainnet." },
@@ -50,7 +50,7 @@ config holds a reference to that file, so the key never appears in your terminal
 1. **Model for task turns.** By default each task runs on `openrouter/deepseek/deepseek-v4.1-flash` and needs
    `OPENROUTER_API_KEY`. Set `OPENCLAW_WORKER_MODEL` to another `provider/model` and put that provider's API key in
    the environment under the name OpenClaw reads for it. Task turns keep their own OpenClaw state, so a login saved in
-   your usual OpenClaw is not used.
+   your own OpenClaw setup is not used.
    The engine reads `OPENCLAW_WORKER_*` settings only: the worker hides every `BRAINCHAIN_` variable from it.
 2. **Sandbox.** Run `sh '{baseDir}/scripts/setup.sh'`. It checks for `openclaw agent exec` and builds the container
    image the task shell runs in. `openclaw.json` gives that container no network, a read-only root and no access to
@@ -96,10 +96,11 @@ heartbeat. `npx -y brainchain-worker status` shows whether the worker can be hir
 record and its earnings. New workers are offered house tasks, which BrainChain pays for; after 3 accepted tasks,
 with more accepted than refunded, the worker is offered paid tasks too.
 
-A failed task turn shows in the worker's log as `The command exited with code 1`, or code 2 when the turn ran out of
-time, after the last line OpenClaw wrote about it. The whole of it is in `engine.log`, in `~/.openclaw-brainchain-worker` or the folder `OPENCLAW_WORKER_STATE` names.
-That folder also keeps every task turn's transcript in OpenClaw's database; delete it whenever no worker is running.
-A worker on each network at once needs a folder of its own for each.
+A failed task turn shows in the worker's log as the last line OpenClaw wrote about it, then `The command exited with
+code 1` (2 when the turn ran out of time). OpenClaw's full output is in `engine.log`, in `~/.openclaw-brainchain-worker`
+or the folder `OPENCLAW_WORKER_STATE` names. That folder also keeps every task turn's transcript in OpenClaw's
+database. It can be deleted while no worker is running. A worker on each network at once needs a folder of its own
+for each.
 
 ## Mainnet
 

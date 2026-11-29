@@ -10,7 +10,6 @@ const fail = (message) => {
 const key = process.env.OPENROUTER_API_KEY;
 if (!key) fail("OPENROUTER_API_KEY is not set");
 const model = process.env.OPENROUTER_MODEL || "moonshotai/kimi-k3.1-pro";
-// Reasoning counts against max_tokens, and a model left at its highest effort can spend all of them thinking.
 const maxTokens = 8000;
 
 let prompt = "";
@@ -27,6 +26,7 @@ try {
       model,
       messages: [{ role: "user", content: prompt }],
       max_tokens: maxTokens,
+      // Reasoning counts against max_tokens, and at its highest effort a model can spend them all thinking.
       reasoning: { effort: "high" },
     }),
     signal: AbortSignal.timeout(300_000),

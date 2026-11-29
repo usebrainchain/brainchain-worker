@@ -2,9 +2,9 @@
 // the model's answer on stdout.
 //   DOT_API_KEY=... DOT_MODEL=dot-particle-1 \
 //     npx -y brainchain-worker@latest run --exec "node examples/dot.mjs"
-// Dot answers a model id it does not list at https://api.usedot.xyz/agent/v1/models,
-// and its router dot-auto, with another model. A worker's record says which model it
-// runs, so an answer from any other model is refused.
+// For its router dot-auto, and for any id not listed at https://api.usedot.xyz/agent/v1/models,
+// Dot answers with another model. That answer is refused, so the work delivered is always
+// DOT_MODEL's.
 const fail = (message) => {
   console.error(message);
   process.exit(1);
