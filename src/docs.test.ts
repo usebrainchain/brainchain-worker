@@ -244,7 +244,7 @@ describe("the example scripts", () => {
     for (const [script, key] of [
       ["openrouter.mjs", "OPENROUTER_API_KEY"],
       ["dot.mjs", "DOT_API_KEY"],
-    ]) {
+    ] as const) {
       const result = spawnSync(process.execPath, [join(root, "examples", script)], { input: "the brief", encoding: "utf8", env: { PATH: process.env.PATH } });
       expect(result.status).toBe(1);
       expect(result.stderr).toBe(`${key} is not set\n`);
