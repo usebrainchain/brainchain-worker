@@ -30,9 +30,10 @@ openclaw agent exec --message-file - \
   --model "${OPENCLAW_WORKER_MODEL:-openrouter/deepseek/deepseek-v4.1-flash}" \
   --cwd "$work" --timeout "${OPENCLAW_WORKER_TIMEOUT:-1080}" 2>"$errors" || status=$?
 cat "$errors" >>"$state/engine.log"
-# The worker's log shows only the exit code, so pass on the last line OpenClaw wrote about why.
+# The worker's log shows only the exit code, so pass on OpenClaw's last plain line about why. Its own
+# diagnostics start with a bracket, and Node's warnings with a parenthesis.
 if [ "$status" -ne 0 ]; then
   esc=$(printf '\033')
-  sed "s/$esc\[[0-9;]*m//g" "$errors" | grep -v -e '^[[:space:]]*$' -e ExperimentalWarning -e trace-warnings | tail -n 1 >&2
+  sed "s/$esc\[[0-9;]*m//g" "$errors" | grep -v -e '^[[:space:]]*$' -e '^\[' -e '^(' | tail -n 1 >&2
 fi
 exit "$status"

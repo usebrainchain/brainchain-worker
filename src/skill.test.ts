@@ -205,7 +205,7 @@ describe("engine.sh", () => {
   });
 
   it("passes the last line OpenClaw wrote about a failure to the worker's log, and keeps all of it in engine.log", () => {
-    const fails = String.raw`cat >/dev/null; printf '(node) ExperimentalWarning: SQLite\n\033[31mNo API key found for provider "openrouter".\033[39m\n\n' >&2; exit 1`;
+    const fails = String.raw`cat >/dev/null; printf '(node) ExperimentalWarning: SQLite\n[diagnostic] lane task error\n\033[31mNo API key found for provider "openrouter".\033[39m\n[state/agent-db] clean-close receipt\n\n' >&2; exit 1`;
     const { status, stdout, stderr, state } = engine(fails);
     expect(status).toBe(1);
     expect(stdout).toBe("");
