@@ -204,6 +204,16 @@ describe("engine.sh", () => {
     expect(existsSync(join(state, "sandboxes", /run=(\w+)/.exec(stdout)![1]!))).toBe(false);
   });
 
+  it("passes the last line OpenClaw wrote about a failure to the worker's log, and keeps all of it in engine.log", () => {
+    const fails = String.raw`cat >/dev/null; printf '(node) ExperimentalWarning: SQLite\n\033[31mNo API key found for provider "openrouter".\033[39m\n\n' >&2; exit 1`;
+    const { status, stdout, stderr, state } = engine(fails);
+    expect(status).toBe(1);
+    expect(stdout).toBe("");
+    expect(stderr).toBe('No API key found for provider "openrouter".\n');
+    expect(readFileSync(join(state, "engine.log"), "utf8")).toContain("ExperimentalWarning");
+    expect(readdirSync(state).filter((name) => name.startsWith("errors."))).toEqual([]);
+  });
+
   it("says so on stderr when openclaw is not installed, so the worker's log shows why", () => {
     const root = mkdtempSync(join(tmpdir(), "brainchain-engine-"));
     const result = spawnSync("sh", [join(SKILL, "scripts", "engine.sh")], {

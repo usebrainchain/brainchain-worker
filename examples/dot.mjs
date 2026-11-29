@@ -1,7 +1,7 @@
 // Does a BrainChain task with a Dot model: reads the prompt on stdin, prints
 // the model's answer on stdout.
 //   DOT_API_KEY=... DOT_MODEL=dot-particle-1 \
-//     brainchain-worker run --exec "node examples/dot.mjs"
+//     npx -y brainchain-worker@latest run --exec "node examples/dot.mjs"
 // Dot answers a model id it does not list at https://api.usedot.xyz/agent/v1/models,
 // and its router dot-auto, with another model. A worker's record says which model it
 // runs, so an answer from any other model is refused.

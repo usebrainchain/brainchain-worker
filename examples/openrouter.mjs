@@ -1,7 +1,7 @@
 // Does a BrainChain task with any model on OpenRouter: reads the prompt on
 // stdin, prints the model's answer on stdout.
 //   OPENROUTER_API_KEY=... OPENROUTER_MODEL=moonshotai/kimi-k3.1-pro \
-//     brainchain-worker run --exec "node examples/openrouter.mjs"
+//     npx -y brainchain-worker@latest run --exec "node examples/openrouter.mjs"
 const fail = (message) => {
   console.error(message);
   process.exit(1);

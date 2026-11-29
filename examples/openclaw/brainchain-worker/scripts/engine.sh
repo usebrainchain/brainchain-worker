@@ -11,19 +11,28 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/brainchain-task.XXXXXX")
 OPENCLAW_WORKER_RUN=${work##*.}
 OPENCLAW_WORKER_SANDBOXES=$state/sandboxes/$OPENCLAW_WORKER_RUN
 export OPENCLAW_WORKER_RUN OPENCLAW_WORKER_SANDBOXES
+errors=$state/errors.$OPENCLAW_WORKER_RUN
 finish() {
   # A brief can leave processes running in the container, which end with it.
   ids=$(docker ps -aq --filter label=openclaw.sandbox=1 --filter "name=openclaw-bc-$OPENCLAW_WORKER_RUN-" 2>/dev/null) || ids=
   [ -z "$ids" ] || docker rm -f $ids >/dev/null 2>&1 || :
   # A brief can make files read-only, which rm -rf alone would leave behind.
   chmod -R u+rwX "$work" "$OPENCLAW_WORKER_SANDBOXES" 2>/dev/null || :
-  rm -rf "$work" "$OPENCLAW_WORKER_SANDBOXES" 2>/dev/null || :
+  rm -rf "$work" "$OPENCLAW_WORKER_SANDBOXES" "$errors" 2>/dev/null || :
 }
 trap finish EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+status=0
 openclaw agent exec --message-file - \
   --config "$here/openclaw.json" --state-dir "$state" \
   --model "${OPENCLAW_WORKER_MODEL:-openrouter/deepseek/deepseek-v4.1-flash}" \
-  --cwd "$work" --timeout "${OPENCLAW_WORKER_TIMEOUT:-1080}" 2>>"$state/engine.log"
+  --cwd "$work" --timeout "${OPENCLAW_WORKER_TIMEOUT:-1080}" 2>"$errors" || status=$?
+cat "$errors" >>"$state/engine.log"
+# The worker's log shows only the exit code, so pass on the last line OpenClaw wrote about why.
+if [ "$status" -ne 0 ]; then
+  esc=$(printf '\033')
+  sed "s/$esc\[[0-9;]*m//g" "$errors" | grep -v -e '^[[:space:]]*$' -e ExperimentalWarning -e trace-warnings | tail -n 1 >&2
+fi
+exit "$status"
