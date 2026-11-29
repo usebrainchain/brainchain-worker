@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -11,6 +11,7 @@ import type { Chain } from "./chain.js";
 import { asksHelp, bondArgs, fetchRecord, hireWatch, join, main, parse, timedLog, usage, UsageError, watching, watchPlace, watchResume } from "./cli.js";
 import { NOT_OPEN } from "./exam.js";
 import { CLI, cli, commandName } from "./invoked.js";
+import { keyText } from "./key.js";
 import { MAINNET, TESTNET, type Network } from "./network.js";
 import { gasHelp, whereToBuy } from "./standing.js";
 import { readWatched, writeWatched } from "./state.js";
@@ -159,6 +160,29 @@ describe("help", () => {
       }
       terms(200);
       for (const argv of [["exam", "sit", "--agent-id", "5"], ["exam", "status"]]) await expect(main(argv), argv.join(" ")).rejects.toThrow("Set BRAINCHAIN_WORKER_KEY");
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("removes a restart's key file before any network call, so a run that stops on one leaves none behind", async () => {
+    const key = `0x${"4f".repeat(32)}`;
+    const handoff = path.join(mkdtempSync(path.join(tmpdir(), "brainchain-handoff-")), `brainchain-worker-key-${"1".repeat(32)}`);
+    writeFileSync(handoff, key, { mode: 0o600 });
+    for (const name of ["BRAINCHAIN_WORKER_KEY", "BRAINCHAIN_WORKER_KEY_FILE", "BRAINCHAIN_NETWORK", "BRAINCHAIN_RPC_URL"]) vi.stubEnv(name, "");
+    vi.stubEnv("BRAINCHAIN_WORKER_KEY_HANDOFF", handoff);
+    const there: boolean[] = [];
+    vi.stubGlobal("fetch", async () => {
+      there.push(existsSync(handoff));
+      throw new TypeError("fetch failed");
+    });
+    try {
+      // exam sit reads the exam's terms before it asks for the key.
+      await expect(main(["exam", "sit", "--agent-id", "5"])).rejects.toThrow("Could not reach");
+      expect(there).toEqual([false]);
+      expect(existsSync(handoff)).toBe(false);
+      expect(keyText()).toBe(key);
     } finally {
       vi.unstubAllEnvs();
       vi.unstubAllGlobals();

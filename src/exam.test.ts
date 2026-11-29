@@ -86,6 +86,7 @@ interface Paid {
  * when it will not open the sitting, given how many such requests came before. `asked` is what the request is
  * quoted the second time it comes without a payment, when that differs from the first. `authorization` offers USDG's
  * own signed transfer (EIP-3009) after the Permit2 lane, as the live service orders them, to its own payee if given.
+ * `lifetime` is the maxTimeoutSeconds each offer names, 300 by default; `redirects` how each paid request was to treat one.
  */
 function service(
   network: Network,
@@ -97,9 +98,12 @@ function service(
     authorization?: true | { payTo: string };
     routes?: Record<string, () => Response>;
     info?: unknown;
+    lifetime?: unknown;
   } = {},
 ) {
   const seen: Paid[] = [];
+  const redirects: RequestRedirect[] = [];
+  const lifetime = "lifetime" in options ? options.lifetime : 300;
   const unpaid: string[] = [];
   const delivered: { item: number; text: string; signature: Hex }[] = [];
   const read: string[] = [];
@@ -110,7 +114,7 @@ function service(
         error: "Payment required",
         resource: { url: `${network.service}/x402/exams`, mimeType: "application/json" },
         accepts: [
-          { scheme: "exact", network: `eip155:${identityChain(network).chainId}`, amount, asset: network.deskUsdg.address, payTo: options.payTo ?? network.exitDesk, maxTimeoutSeconds: 300, extra: { assetTransferMethod: "permit2" } },
+          { scheme: "exact", network: `eip155:${identityChain(network).chainId}`, amount, asset: network.deskUsdg.address, payTo: options.payTo ?? network.exitDesk, maxTimeoutSeconds: lifetime, extra: { assetTransferMethod: "permit2" } },
           ...(options.authorization
             ? [
                 {
@@ -119,7 +123,7 @@ function service(
                   amount,
                   asset: network.deskUsdg.address,
                   payTo: options.authorization === true ? (options.payTo ?? network.exitDesk) : options.authorization.payTo,
-                  maxTimeoutSeconds: 300,
+                  maxTimeoutSeconds: lifetime,
                   extra: { name: "Global Dollar", version: "1" },
                 },
               ]
@@ -142,6 +146,7 @@ function service(
         return options.refuse?.(unpaid.length - 1) ?? new Response("{}", { status: 402, headers: { "payment-required": offer(unpaid.length === 1 ? PRICE : (options.asked ?? PRICE)) } });
       }
       seen.push({ header, body });
+      redirects.push(req.redirect);
       return (options.paid ?? opened)(seen.at(-1)!, seen.length - 1);
     }
     const item = /^\/exams\/(0x[0-9a-f]{64})\/items\/(\d)$/.exec(path);
@@ -152,7 +157,7 @@ function service(
     }
     return json({ error: "Not found." }, 404);
   }) as typeof fetch;
-  return { fetcher, seen, unpaid, delivered, read };
+  return { fetcher, seen, unpaid, delivered, read, redirects };
 }
 
 /** `holds` is what the registry says of the wallet and the agent, and `build` the build the id declares; "unread" when it says nothing. */
@@ -391,6 +396,29 @@ describe("exam sit", () => {
     await ready.run();
     expect(ready.lines.at(-1)).toBe("dry run: nothing approved or paid. Without --dry, sit pays 5.00 USDG and saves the sitting.");
     expect(chain.approve).not.toHaveBeenCalled();
+  });
+
+  it("signs no payment whose lifetime is not a whole number of seconds up to 600, which the library would add to the clock as text", async () => {
+    for (const lifetime of ["300", 0, 601, 300.5, null]) {
+      const desk = service(MAINNET, { authorization: true, lifetime });
+      const { run, saved } = sitting(MAINNET, desk.fetcher, chainFor(), { maxPrice: 5_000_000n });
+      await expect(run(), String(lifetime)).rejects.toThrow(/^The payment could not be prepared: .*\. Nothing was paid\.$/);
+      expect(desk.seen, String(lifetime)).toEqual([]);
+      expect(saved()).toEqual([]);
+    }
+  });
+
+  it("follows no redirect with a payment, when it is first sent or sent again", async () => {
+    let open = false;
+    const desk = service(MAINNET, { authorization: true, paid: () => (open ? opened() : json({ error: "Not drawn yet.", sitting: SITTING, state: "paid" }, 502)) });
+    const first = sitting(MAINNET, desk.fetcher, chainFor(), { maxPrice: 5_000_000n, waitMs: 20 });
+    await expect(first.run()).rejects.toThrow("The sitting is paid for, and BrainChain has not opened it yet");
+    const sent = desk.seen.length;
+    open = true;
+    await sitting(MAINNET, desk.fetcher, chainFor(), { dir: first.dir }).run();
+    expect(desk.seen.length).toBeGreaterThan(sent);
+    expect(new Set(desk.seen.map((paid) => paid.header)).size).toBe(1);
+    expect(desk.redirects).toEqual(desk.seen.map(() => "error"));
   });
 
   it("pays through Permit2 when the signed transfer goes to another address, and signs a transfer for the price it read and no more", async () => {

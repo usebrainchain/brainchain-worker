@@ -1,4 +1,4 @@
-import { createPublicClient, createWalletClient, encodeFunctionData, parseAbi, type Address, type Hex, type PrivateKeyAccount } from "viem";
+import { createPublicClient, createWalletClient, encodeFunctionData, getAddress, parseAbi, type Address, type Hex, type PrivateKeyAccount } from "viem";
 
 import { erc20Errors, transferErrors } from "./abi.js";
 import { appealAbi, brainchainTransport, erc20Abi, explainRevert, faucetReopens, reason, RECEIPT_MS, Status } from "./chain.js";
@@ -26,6 +26,8 @@ const boardAbi = [
   ...transferErrors,
 ] as const;
 
+const registryAbi = parseAbi(["function get(bytes32 id) view returns ((address account, uint128 price, bool active))"]);
+
 /** The highest gas limit seen for the bond's approval. */
 const APPROVE_GAS = 50_000n;
 /**
@@ -37,7 +39,9 @@ const APPEAL_GAS = 140_000n;
 export interface DisputeTask {
   status: number;
   poster: Address;
+  /** Who the task pays: the account that delivered, or the payout house for a worker paid in stock. */
   payee: Address;
+  model: Hex;
   accepted: boolean;
   disputed: boolean;
   gradedAt: bigint;
@@ -49,6 +53,8 @@ export interface DisputeChain {
   account: Address;
   now(): Promise<bigint>;
   task(id: bigint): Promise<DisputeTask>;
+  /** The account the board counts as the one that delivered for a model, as TaskBoard's `_worker` reads it. */
+  deliverer(model: Hex): Promise<Address>;
   /** Set 3.5.0 and later only; earlier boards have no appeals. */
   appealOf(id: bigint): Promise<{ window: bigint; ruledAt: bigint; pays: boolean }>;
   appealBond(id: bigint): Promise<bigint>;
@@ -93,6 +99,11 @@ export function createDisputeChain(network: Network, account: PrivateKeyAccount)
       return block.timestamp > wall ? block.timestamp : wall;
     },
     task: (id) => client.readContract({ ...board, functionName: "get", args: [id] }),
+    async deliverer(model) {
+      // A staked worker's id is its account; a house model's account is in the registry.
+      if (isWorkerId(model)) return getAddress(`0x${model.slice(-40)}`);
+      return (await client.readContract({ address: network.contracts.registry, abi: registryAbi, functionName: "get", args: [model] })).account;
+    },
     appealOf: (id) => client.readContract({ ...board, functionName: "appealOf", args: [id] }),
     appealBond: (id) => client.readContract({ ...board, functionName: "appealBond", args: [id] }),
     bountyBalance: () => client.readContract({ ...token, functionName: "balanceOf", args: [account.address] }),
@@ -128,13 +139,21 @@ export function createDisputeChain(network: Network, account: PrivateKeyAccount)
 }
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/** WorkerStaking.isWorkerId: an id with the shape of an account, left-padded to 32 bytes. */
+export const isWorkerId = (id: Hex) => /^0x0{24}[0-9a-f]{40}$/i.test(id) && !/^0x0{64}$/.test(id);
+
+/** Whether the board takes this wallet as the side that delivered: the account the task pays, or the account that did the work. */
+async function delivered(chain: DisputeChain, task: DisputeTask): Promise<boolean> {
+  return same(task.payee, chain.account) || same(await chain.deliverer(task.model), chain.account);
+}
 const at = (seconds: bigint) => new Date(Number(seconds) * 1000).toISOString().replace(/\.000Z$/, "Z");
 
 export async function dispute(network: Network, chain: DisputeChain, id: bigint, log: (line: string) => void): Promise<void> {
   const [task, now] = await Promise.all([chain.task(id), chain.now()]);
   if (task.status === 0) throw new Error(`There is no task ${id} on ${network.name}.`);
-  if (!same(task.payee, chain.account) && !same(task.poster, chain.account)) {
-    throw new Error(`Only the poster or the account that delivered task ${id} can dispute it, and ${chain.account} is neither.`);
+  if (!same(task.poster, chain.account) && !(await delivered(chain, task))) {
+    throw new Error(`Only task ${id}'s poster, the account that delivered it or the account it pays can dispute it, and ${chain.account} is none of them.`);
   }
   if (task.status !== Status.Graded || task.disputed) throw new Error(`Task ${id} is not waiting on a dispute: a grade can be disputed once, while it is graded and unsettled.`);
   const closes = task.gradedAt + task.disputeWindow;
@@ -152,9 +171,8 @@ export async function appeal(network: Network, chain: DisputeChain, id: bigint, 
   if (task.status === Appealed) throw new Error(`Task ${id} is already under appeal; a ruling can be appealed once.`);
   if (task.status !== Ruled) throw new Error(`Task ${id} has no ruling open to appeal.`);
   const terms = await chain.appealOf(id);
-  const appellant = terms.pays ? task.poster : task.payee;
-  if (!same(appellant, chain.account)) {
-    throw new Error(`The ruling on task ${id} ${terms.pays ? "pays the model, so only the poster" : "refunds the poster, so only the account that delivered"} can appeal it.`);
+  if (terms.pays ? !same(task.poster, chain.account) : !(await delivered(chain, task))) {
+    throw new Error(`The ruling on task ${id} ${terms.pays ? "pays the model, so only the poster" : "refunds the poster, so only the account that delivered it or the account it pays"} can appeal it.`);
   }
   const closes = terms.ruledAt + terms.window;
   if (now > closes) throw new Error(`The appeal window for task ${id} closed at ${at(closes)}.`);

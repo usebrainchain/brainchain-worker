@@ -432,6 +432,8 @@ describe("work", () => {
     await work.round();
     expect(log.mock.calls[0]![0]).toBe('task 7: working on "Haiku now"');
     expect(printable("a\x00b\x7fc\x9bd")).toBe("abcd");
+    // Unicode's own line and paragraph separators break a line in some terminals and viewers.
+    expect(printable("one\u2028two\u2029three")).toBe("one two three");
   });
 
   it("logs poster text without characters that hide or turn text around", async () => {

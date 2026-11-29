@@ -126,10 +126,12 @@ export class PermitRefused extends Error {}
 /** Hands Relay the signed authorization. Throws PermitRefused when Relay turns it down, and a plain error when its answer cannot be told. */
 export async function postPermit(authorization: Authorization, signature: Hex, fetchImpl: typeof fetch = fetch): Promise<void> {
   const body = { kind: "eip3009", requestId: authorization.requestId, ...(authorization.api ? { api: authorization.api } : {}) };
+  // The signature travels in the URL, so a redirect would hand it to another host.
   const response = await fetchImpl(`${RELAY_API}/execute/permits?signature=${signature}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
+    redirect: "error",
     signal: AbortSignal.timeout(30_000),
   });
   if (response.ok) return;

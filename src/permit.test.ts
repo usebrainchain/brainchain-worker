@@ -149,8 +149,18 @@ describe("createPermitMover", () => {
     const post = calls[1]!;
     const signature = new URL(post.url).searchParams.get("signature") as Hex;
     expect(JSON.parse(String(post.init!.body))).toEqual({ kind: "eip3009", requestId: ID, api: "swap" });
+    // The signature is in the URL, so a redirect would hand it to another host.
+    expect(post.init!.redirect).toBe("error");
     const s = sign(body());
     expect(await verifyTypedData({ address: OWNER, domain: s.domain, types: s.types, primaryType: "ReceiveWithAuthorization", message: s.value, signature })).toBe(true);
+  });
+
+  it("refuses a quote whose values are not a price, before signing", async () => {
+    for (const change of [(b: any) => (b.details.currencyOut.amountUsd = "NaN"), (b: any) => (b.details.currencyIn.amountUsd = "Infinity"), (b: any) => delete b.details.currencyOut.amount]) {
+      const { mover, calls } = relay({ quote: body(5_000_000n, change) });
+      await expect(mover.preview(NATIVE, 5_000_000n, OWNER)).rejects.toThrow(/^Relay's quote (has no dollar value|pays out nothing)/);
+      expect(calls).toHaveLength(1);
+    }
   });
 
   it("refuses a price above the limit and an authorization that is not the move asked for, before signing", async () => {

@@ -93,9 +93,12 @@ export async function relayQuote(request: QuoteRequest, fetchImpl: typeof fetch 
   };
 }
 
-/** Refuses a quote that loses more than `maxLoss` of its dollar value, or FIXED_LOSS_USD on a small move. */
-export function checkReturn(quote: Pick<RelayQuote, "inUsd" | "outUsd">, maxLoss = MAX_LOSS): void {
-  if (!(quote.inUsd > 0)) throw new RelayError("Relay's quote has no dollar value for what goes in, so its price cannot be checked");
+/** Refuses a quote that loses more than `maxLoss` of its dollar value, or FIXED_LOSS_USD on a small move, and one whose values do not add up to a price. */
+export function checkReturn(quote: Pick<RelayQuote, "inUsd" | "outUsd" | "outAmount">, maxLoss = MAX_LOSS): void {
+  // A comparison with NaN is always false, and one between infinities can be too, so the loss check alone would pass them.
+  if (!Number.isFinite(quote.inUsd) || quote.inUsd <= 0) throw new RelayError("Relay's quote has no dollar value for what goes in, so its price cannot be checked");
+  if (!Number.isFinite(quote.outUsd) || quote.outUsd <= 0) throw new RelayError("Relay's quote has no dollar value for what comes out, so its price cannot be checked");
+  if (quote.outAmount <= 0n) throw new RelayError("Relay's quote pays out nothing");
   const loss = quote.inUsd - quote.outUsd;
   const allowed = Math.max(quote.inUsd * maxLoss, FIXED_LOSS_USD);
   if (loss > allowed) {

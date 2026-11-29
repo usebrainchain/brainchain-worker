@@ -8,7 +8,7 @@ import { printable } from "./work.js";
 /**
  * The calls the constitution's monitor knows, by the function a change calls.
  * A change that crosses a floor is what the guardian's veto is for, and any
- * other call counts as crossing one. Three known calls have no floor, and say
+ * other call counts as crossing one. Four known calls have no floor, and say
  * what they do instead. Values in the units the contracts take: basis points,
  * seconds, and USDG in 6 decimals.
  */
@@ -45,6 +45,7 @@ export const FLOORS: Record<string, { name: string; check: (args: readonly bigin
   },
   "0x16c38b3c": { name: "setPaused", check: () => [], does: "pauses or resumes new posts" },
   "0x1f1e4d9f": { name: "setWorkerAllowed", check: () => [], does: "allows or removes a worker" },
+  "0x8f5a168f": { name: "setAppealConfig", check: () => [], does: "sets the appeal window and bond for tasks posted from then on" },
   "0xa9059cbb": { name: "transfer", check: () => [], does: "moves house treasury funds" },
 };
 
@@ -241,9 +242,11 @@ export function createReporter(network: Network, account: PrivateKeyAccount, fet
     const said = typeof body.error === "string" ? printable(body.error) : `${response.status} from ${network.service}`;
     if (response.status >= 400 && response.status < 500) throw new ReportRefused(said);
     if (!response.ok) throw new Error(said);
+    // Every field is the service's text, printed as one plain line.
+    const shown = (value: unknown) => printable(String(value));
     return body.mark
-      ? `reported to ${network.name}: ${body.checked} decisions re-verified in all, watchtower mark since ${body.mark.since}`
-      : `reported to ${network.name}: ${body.checked} of the ${body.markAfter} re-verified decisions that earn the watchtower mark`;
+      ? `reported to ${network.name}: ${shown(body.checked)} decisions re-verified in all, watchtower mark since ${shown(body.mark.since)}`
+      : `reported to ${network.name}: ${shown(body.checked)} of the ${shown(body.markAfter)} re-verified decisions that earn the watchtower mark`;
   }
 
   return async (checked, findings) => {

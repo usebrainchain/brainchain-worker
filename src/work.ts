@@ -46,7 +46,7 @@ export function unseen(text: string): string | undefined {
 /** Text from strangers, made safe to print as one terminal line. */
 export const printable = (text: string) =>
   stripAnsi(text)
-    .replace(/[\t\n\r]+/g, " ")
+    .replace(/[\t\n\r\u2028\u2029]+/g, " ")
     .replace(/[\x00-\x1f\x7f-\x9f]/g, "")
     .replace(new RegExp(HIDDEN.source, "g"), "");
 

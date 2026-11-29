@@ -32,7 +32,7 @@ describe("checkToBase", () => {
   });
 });
 
-const quote = (amount: bigint, out: string, id = "0xbase"): RelayQuote => ({ requestId: id, steps: [], inUsd: Number(amount) / 1e6, outUsd: Number(out), outAmount: 0n, outFormatted: out });
+const quote = (amount: bigint, out: string, id = "0xbase"): RelayQuote => ({ requestId: id, steps: [], inUsd: Number(amount) / 1e6, outUsd: Number(out), outAmount: BigInt(Math.round(Number(out) * 1e6)), outFormatted: out });
 
 /** The Base leg of an exit: the worker's USDG on Robinhood Chain, Relay's quote for it, and what was sent. */
 function leg(options: { held?: bigint[]; preview?: (amount: bigint) => Promise<RelayQuote>; send?: (q: RelayQuote) => Promise<string> } = {}) {
@@ -113,7 +113,7 @@ describe("exit --to-base", () => {
 
   it("leaves the exit paid on Robinhood Chain when the move cannot be made, says how to finish it, and exits 1", async () => {
     let calls = 0;
-    const { base } = leg({ preview: async (amount) => (calls++ === 0 ? quote(amount, "4.95") : Promise.reject(new Error("Relay would keep 0.60 USD of 4.98, more than the 0.50 this command accepts (3%, or 0.50 USD on a small move). Nothing was sent; try again later."))) });
+    const { base } = leg({ held: [0n, 4_975_000n], preview: async (amount) => (calls++ === 0 ? quote(amount, "4.95") : Promise.reject(new Error("Relay would keep 0.60 USD of 4.98, more than the 0.50 this command accepts (3%, or 0.50 USD on a small move). Nothing was sent; try again later."))) });
     const { c } = chain();
     const lines: string[] = [];
     await exit(MAINNET, c, { toBase: base, dry: false, log: (l) => lines.push(l), fetchImpl: desk([paid]), sleep: async () => {} });
@@ -122,12 +122,56 @@ describe("exit --to-base", () => {
     );
     expect(process.exitCode).toBe(1);
 
-    const short = leg({ held: [1_000_000n] });
+    const short = leg({ held: [0n, 1_000_000n] });
     const second = chain();
     const said: string[] = [];
     await exit(MAINNET, second.c, { toBase: short.base, dry: false, log: (l) => said.push(l), fetchImpl: desk([paid]), sleep: async () => {} });
-    expect(said.at(-1)).toMatch(/^Not moved on to Base: the wallet shows 1\.00 USDG on Robinhood Chain, less than the 4\.975 the desk reports paid\./);
+    expect(said.at(-1)).toMatch(/^Not moved on to Base: 1\.00 USDG has arrived in this wallet on Robinhood Chain since the exit was sent, less than the 4\.975 the desk reports paid\./);
     expect(short.sent).toEqual([]);
+  });
+
+  it("moves only what the payout added, never USDG the wallet already held on Robinhood Chain", async () => {
+    // 50 USDG were in the wallet before the exit, and the payout has not landed.
+    const { base, sent } = leg({ held: [50_000_000n] });
+    const { c } = chain();
+    const lines: string[] = [];
+    await exit(MAINNET, c, { toBase: base, dry: false, log: (l) => lines.push(l), fetchImpl: desk([paid]), sleep: async () => {} });
+    expect(vi.mocked(base.held).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(c.sendToDesk).mock.invocationCallOrder[0]!);
+    expect(lines.at(-1)).toMatch(/^Not moved on to Base: 0\.00 USDG has arrived in this wallet on Robinhood Chain since the exit was sent, less than the 4\.975 the desk reports paid\./);
+    expect(sent).toEqual([]);
+    expect(process.exitCode).toBe(1);
+    process.exitCode = 0;
+
+    // Once it lands, exactly the payout moves, and the 50 stay.
+    const landed = leg({ held: [50_000_000n, 54_975_000n] });
+    await exit(MAINNET, chain().c, { toBase: landed.base, dry: false, log: () => {}, fetchImpl: desk([paid]), sleep: async () => {} });
+    expect(landed.base.preview).toHaveBeenLastCalledWith(4_975_000n);
+    expect(landed.sent).toHaveLength(1);
+  });
+
+  it("sends nothing to the desk when the wallet's USDG on Robinhood Chain cannot be read first", async () => {
+    const { base } = leg();
+    let reads = 0;
+    vi.mocked(base.held).mockImplementation(async () => (reads++ === 0 ? Promise.reject(new Error("HTTP request failed.")) : 0n));
+    const { c } = chain();
+    await expect(exit(MAINNET, c, { toBase: base, dry: false, log: () => {}, fetchImpl: desk([paid]) })).rejects.toThrow(
+      "Could not read the wallet's USDG on Robinhood Chain, which the move on to Base is measured from (HTTP request failed). Nothing was sent.",
+    );
+    expect(c.sendToDesk).not.toHaveBeenCalled();
+  });
+
+  it("moves nothing when the desk reports paying more than this exit asked for, or nothing", async () => {
+    for (const net of ["54975000", "4975001", "0"]) {
+      // The wallet holds enough to cover the larger figure, as a desk that misreports would count on.
+      const { base, sent } = leg({ held: [0n, 60_000_000n] });
+      const lines: string[] = [];
+      await exit(MAINNET, chain().c, { toBase: base, dry: false, log: (l) => lines.push(l), fetchImpl: desk([{ ...paid, net }]), sleep: async () => {} });
+      expect(lines.at(-1), net).toBe(`Not moved on to Base: the desk reports paying ${net === "0" ? "0.00" : Number(net) / 1e6} USDG, and this exit asked for 4.975 USDG, so nothing was moved. Follow it at ${MAINNET.service}/exits/${TX}.`);
+      expect(base.preview, net).toHaveBeenCalledTimes(1);
+      expect(sent, net).toEqual([]);
+      expect(process.exitCode).toBe(1);
+      process.exitCode = 0;
+    }
   });
 
   it("moves nothing on when the desk returns the exit or pays it some other way", async () => {

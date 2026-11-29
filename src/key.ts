@@ -9,9 +9,28 @@ const HANDOFF_NAME = /^brainchain-worker-key-[0-9a-f]{32}$/;
 
 export const expandHome = (path: string) => (path === "~" || path.startsWith("~/") ? join(homedir(), path.slice(1)) : path);
 
+/** The key a restart handed over, held from the moment its file is removed until the run asks for the key. */
+let handedOver: string | undefined;
+
+/**
+ * Reads the key a restart handed over and removes its file. `main` calls it before anything else, since a run can
+ * stop on a network call before it asks for the key, and the file would then outlive it.
+ */
+export function takeHandoff(env: NodeJS.ProcessEnv = process.env): void {
+  const handoff = env[HANDOFF];
+  if (handoff === undefined) return;
+  delete env[HANDOFF];
+  if (!HANDOFF_NAME.test(basename(handoff))) throw new Error(`${HANDOFF} is for the worker's own use; unset it`);
+  try {
+    handedOver = readFileSync(handoff, "utf8");
+  } finally {
+    rmSync(handoff, { force: true });
+  }
+}
+
 /** Whether the environment names a key, without reading it: a key file can be a pipe, which reads only once. */
 export const keyConfigured = (env: NodeJS.ProcessEnv = process.env) =>
-  Boolean(env[HANDOFF] || env.BRAINCHAIN_WORKER_KEY?.trim() || env.BRAINCHAIN_WORKER_KEY_FILE?.trim());
+  Boolean(handedOver !== undefined || env[HANDOFF] || env.BRAINCHAIN_WORKER_KEY?.trim() || env.BRAINCHAIN_WORKER_KEY_FILE?.trim());
 
 /** What is wrong with a key file's text, in words that never repeat any of it. */
 function keyFileProblem(text: string): string | undefined {
@@ -68,12 +87,10 @@ function fromFile(path: string, warn: (message: string) => void): string {
 
 /** The text of the worker's key, from wherever the environment says it is; undefined when it names none. */
 export function keyText(env: NodeJS.ProcessEnv = process.env, warn: (message: string) => void = console.warn): string | undefined {
-  const handoff = env[HANDOFF];
-  if (handoff !== undefined) {
-    delete env[HANDOFF];
-    if (!HANDOFF_NAME.test(basename(handoff))) throw new Error(`${HANDOFF} is for the worker's own use; unset it`);
-    const text = readFileSync(handoff, "utf8");
-    rmSync(handoff, { force: true });
+  takeHandoff(env);
+  if (handedOver !== undefined) {
+    const text = handedOver;
+    handedOver = undefined;
     return text;
   }
   const inline = env.BRAINCHAIN_WORKER_KEY?.trim();
