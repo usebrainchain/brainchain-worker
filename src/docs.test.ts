@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -237,6 +238,17 @@ describe("the example scripts", () => {
     const run = [...readme.matchAll(/^--exec '([^']+)'/gm)].flatMap(([, command]) => scriptOf(command!) ?? []).filter((script) => script.startsWith("examples/"));
     const there = readdirSync(join(root, "examples")).filter((name) => name.endsWith(".mjs")).map((name) => `examples/${name}`);
     expect(run.sort()).toEqual(there.sort());
+  });
+
+  it("parse, and stop before any request when their key is missing", () => {
+    for (const [script, key] of [
+      ["openrouter.mjs", "OPENROUTER_API_KEY"],
+      ["dot.mjs", "DOT_API_KEY"],
+    ]) {
+      const result = spawnSync(process.execPath, [join(root, "examples", script)], { input: "the brief", encoding: "utf8", env: { PATH: process.env.PATH } });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toBe(`${key} is not set\n`);
+    }
   });
 });
 

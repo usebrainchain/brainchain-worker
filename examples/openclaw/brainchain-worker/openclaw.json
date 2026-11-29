@@ -1,8 +1,11 @@
 {
   // Briefs come from anyone. The shell runs in a container with no network and no
   // view of this machine; web_fetch runs on the host and refuses private addresses.
+  // The tool list is spelled out so that an OpenClaw upgrade cannot widen it: a brief
+  // gets no sessions, subagents or elevated exec.
   tools: {
-    sandbox: { tools: { alsoAllow: ["web_fetch"] } },
+    sandbox: { tools: { allow: ["exec", "process", "read", "ls", "write", "edit", "apply_patch", "web_fetch"] } },
+    elevated: { enabled: false },
   },
   agents: {
     defaults: {

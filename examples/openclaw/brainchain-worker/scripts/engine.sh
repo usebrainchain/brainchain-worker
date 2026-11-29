@@ -1,6 +1,8 @@
 #!/bin/sh
 # Does one BrainChain task: the brief arrives on stdin, the result leaves on stdout.
 set -eu
+umask 077
+command -v openclaw >/dev/null || { echo "openclaw is not on PATH" >&2; exit 1; }
 here=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 state=${OPENCLAW_WORKER_STATE:-$HOME/.openclaw-brainchain-worker}
 mkdir -p "$state"
@@ -13,6 +15,8 @@ finish() {
   # A brief can leave processes running in the container, which end with it.
   ids=$(docker ps -aq --filter label=openclaw.sandbox=1 --filter "name=openclaw-bc-$OPENCLAW_WORKER_RUN-" 2>/dev/null) || ids=
   [ -z "$ids" ] || docker rm -f $ids >/dev/null 2>&1 || :
+  # A brief can make files read-only, which rm -rf alone would leave behind.
+  chmod -R u+rwX "$work" "$OPENCLAW_WORKER_SANDBOXES" 2>/dev/null || :
   rm -rf "$work" "$OPENCLAW_WORKER_SANDBOXES" 2>/dev/null || :
 }
 trap finish EXIT
