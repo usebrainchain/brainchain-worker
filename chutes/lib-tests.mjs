@@ -6,18 +6,25 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { answerOf, chutesSettings, DEFAULT_MAX_TOKENS, DEFAULT_MODEL, handOver, joinArgs, listed, quoted, readKey, refusedIn, settings } from "./lib.mjs";
+import { hotkey, payload } from "@brainchain/chutes-attest";
+import { verify } from "@scure/sr25519";
+
+import { answerOf, chutesSettings, DEFAULT_MAX_TOKENS, DEFAULT_MODEL, handOver, joinArgs, listed, quoted, readKey, readSeed, refusedIn, settings } from "./lib.mjs";
 
 const posix = process.platform !== "win32";
 const KEY = `0x${"ab".repeat(32)}`;
+const SEED = `0x${"cd".repeat(32)}`;
 const base = { BRAINCHAIN_WORKER_KEY_FILE: "/keys/worker.key", CHUTES_API_KEY: "cpk_test", WORKER_NAME: " Atlas ", WORKER_ABOUT: "Summaries and code review" };
 
 test("chutes settings: the default model and token limit unless told otherwise, the key never repeated", () => {
-  assert.deepEqual(chutesSettings({ CHUTES_API_KEY: " cpk_test " }), { apiKey: "cpk_test", model: DEFAULT_MODEL, maxTokens: DEFAULT_MAX_TOKENS, base: "https://llm.chutes.ai/v1" });
+  assert.deepEqual(chutesSettings({ CHUTES_API_KEY: " cpk_test " }), { apiKey: "cpk_test", hotkeyFile: undefined, model: DEFAULT_MODEL, maxTokens: DEFAULT_MAX_TOKENS, base: "https://llm.chutes.ai/v1" });
   assert.equal(chutesSettings({ CHUTES_API_KEY: "k", CHUTES_MODEL: " Qwen/Qwen3-32B ", CHUTES_MAX_TOKENS: "2000" }).model, "Qwen/Qwen3-32B");
   assert.equal(chutesSettings({ CHUTES_API_KEY: "k", CHUTES_MAX_TOKENS: "2000" }).maxTokens, 2000);
   assert.equal(chutesSettings({ CHUTES_API_KEY: "k", CHUTES_MODEL: "  " }).model, DEFAULT_MODEL);
-  assert.throws(() => chutesSettings({}), /Set CHUTES_API_KEY/);
+  assert.throws(() => chutesSettings({}), /Set CHUTES_API_KEY .* or CHUTES_GAMMA_HOTKEY_FILE to pay in Gamma/);
+  assert.throws(() => chutesSettings({ CHUTES_API_KEY: "k", CHUTES_GAMMA_HOTKEY_FILE: "/keys/hotkey" }), /not both/);
+  assert.equal(chutesSettings({ CHUTES_GAMMA_HOTKEY_FILE: " /keys/hotkey " }).hotkeyFile, "/keys/hotkey");
+  assert.equal(chutesSettings({ CHUTES_GAMMA_HOTKEY_FILE: "/keys/hotkey" }).apiKey, undefined);
   assert.throws(() => chutesSettings({ CHUTES_API_KEY: "cpk secret" }), (error) => /printable ASCII/.test(error.message) && !error.message.includes("secret"));
   assert.throws(() => chutesSettings({ CHUTES_API_KEY: "k", CHUTES_MODEL: "two words" }), /model id/);
   assert.throws(() => chutesSettings({ CHUTES_API_KEY: "k", CHUTES_MAX_TOKENS: "0" }), /whole number/);
@@ -34,6 +41,7 @@ test("settings: testnet unless told otherwise, names what is missing, refuses a 
     about: "Summaries and code review",
     price: undefined,
     fundUsdc: undefined,
+    hotkeyFile: undefined,
     model: DEFAULT_MODEL,
     base: "https://llm.chutes.ai/v1",
     platform: "linux",
@@ -42,7 +50,8 @@ test("settings: testnet unless told otherwise, names what is missing, refuses a 
   assert.match(settings({ ...base, BRAINCHAIN_WORKER_KEY_FILE: "~/worker.key" }).keyFile, /worker\.key$/);
   assert.doesNotMatch(settings({ ...base, BRAINCHAIN_WORKER_KEY_FILE: "~/worker.key" }).keyFile, /^~/);
   assert.throws(() => settings({ ...base, BRAINCHAIN_NETWORK: "devnet" }), /testnet or mainnet/);
-  assert.throws(() => settings({ WORKER_NAME: "A" }), /Set BRAINCHAIN_WORKER_KEY_FILE, CHUTES_API_KEY, WORKER_ABOUT/);
+  assert.throws(() => settings({ WORKER_NAME: "A" }), /Set BRAINCHAIN_WORKER_KEY_FILE, WORKER_ABOUT/);
+  assert.throws(() => settings({ ...base, CHUTES_API_KEY: "" }), /Set CHUTES_API_KEY/);
   assert.throws(() => settings({ ...base, BRAINCHAIN_WORKER_KEY: KEY }), (error) => /not in BRAINCHAIN_WORKER_KEY/.test(error.message) && !error.message.includes(KEY.slice(2)));
   assert.throws(() => settings({ ...base, WORKER_PRICE: "cheap" }), /USDG amount/);
   assert.equal(settings({ ...base, BRAINCHAIN_NETWORK: "mainnet", FUND_FROM_BASE_USDC: "120" }).fundUsdc, "120");
@@ -89,6 +98,23 @@ test("the key file: only its owner may read it, it holds the key alone, and no e
   }
 });
 
+test("the Gamma hotkey's seed: only its owner may read it, it holds the seed alone, and no error repeats it", { skip: !posix }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "chutes-seed-"));
+  try {
+    const file = join(dir, "hotkey");
+    writeFileSync(file, `${SEED}\n`, { mode: 0o600 });
+    assert.deepEqual(readSeed(file, "linux"), Buffer.from(SEED.slice(2), "hex"));
+    chmodSync(file, 0o640);
+    assert.throws(() => readSeed(file, "linux"), /Other users can read .*chmod 600/);
+    const json = join(dir, "keyfile");
+    writeFileSync(json, JSON.stringify({ secretSeed: SEED }), { mode: 0o600 });
+    assert.throws(() => readSeed(json, "linux"), (error) => /copy its secretSeed/.test(error.message) && !error.message.includes(SEED.slice(2)));
+    assert.throws(() => readSeed(join(dir, "missing"), "linux"), /could not be read \(ENOENT\)/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a piped key is read once and counted as piped", { skip: !posix }, () => {
   const read = execFileSync(process.execPath, ["--input-type=module", "-e", 'import { readKey } from "./lib.mjs"; console.log(JSON.stringify(readKey("/dev/stdin")));'], { cwd: import.meta.dirname, input: `${KEY}\n` });
   assert.deepEqual(JSON.parse(read), { key: KEY, piped: true });
@@ -106,7 +132,7 @@ test("join arguments carry the price only when one is set", () => {
 });
 
 test("a model counts as listed only when Chutes' model list names it", () => {
-  const catalog = { object: "list", data: [{ id: "deepseek-ai/DeepSeek-V3.2" }, { id: "Qwen/Qwen3-32B" }] };
+  const catalog = { object: "list", data: [{ id: "deepseek-ai/DeepSeek-V4.1-Flash-1017" }, { id: "Qwen/Qwen3-32B" }] };
   assert.equal(listed(catalog, "Qwen/Qwen3-32B"), true);
   assert.equal(listed(catalog, "qwen/qwen3-32b"), false);
   assert.equal(listed({}, "Qwen/Qwen3-32B"), false);
@@ -172,7 +198,7 @@ async function standIn(reply) {
     let body = "";
     req.on("data", (chunk) => (body += chunk));
     req.on("end", () => {
-      requests.push({ url: req.url, authorization: req.headers.authorization, body: JSON.parse(body) });
+      requests.push({ url: req.url, authorization: req.headers.authorization, headers: req.headers, raw: body, body: JSON.parse(body) });
       const { status = 200, json } = reply(requests.at(-1));
       res.writeHead(status, { "content-type": "application/json" }).end(typeof json === "string" ? json : JSON.stringify(json));
     });
@@ -194,10 +220,48 @@ test("agent.mjs prints the model's answer for the task on stdin", async () => {
   }
 });
 
+test("agent.mjs pays in Gamma by signing each request with the hotkey, and sends no API key", { skip: !posix }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "chutes-gamma-"));
+  const chutes = await standIn(() => ({ json: { choices: [{ message: { content: "Signed." }, finish_reason: "stop" }] } }));
+  try {
+    const file = join(dir, "hotkey");
+    writeFileSync(file, SEED, { mode: 0o600 });
+    const out = await script("agent.mjs", { CHUTES_GAMMA_HOTKEY_FILE: file, CHUTES_BASE_URL: chutes.url }, "Task");
+    assert.deepEqual(out, { code: 0, stdout: "Signed.", stderr: "" });
+    const [{ headers, raw }] = chutes.requests;
+    assert.equal(headers.authorization, undefined);
+    assert.equal(headers["x-bittensor-version"], "1");
+    assert.equal(headers["x-bittensor-hotkey"], hotkey(Buffer.from(SEED.slice(2), "hex")).address);
+    assert.equal(headers["x-bittensor-receiver"], "5CS3g6nVJM6ouns8n9buN9CzFf2C1YDHVcVGRcxoirKs2xbV");
+    const signedFor = { method: "POST", target: "/v1/chat/completions", body: Buffer.from(raw), receiver: headers["x-bittensor-receiver"], nonce: BigInt(headers["x-bittensor-nonce"]) };
+    const { base58 } = await import("@scure/base");
+    const publicKey = base58.decode(headers["x-bittensor-hotkey"]).subarray(1, 33);
+    const signature = Buffer.from(headers["x-bittensor-signature"].slice(2), "hex");
+    assert.equal(verify(Buffer.from(payload(signedFor, headers["x-bittensor-hotkey"])), signature, publicKey), true);
+    assert.equal(verify(Buffer.from(payload({ ...signedFor, body: Buffer.from(`${raw} `) }, headers["x-bittensor-hotkey"])), signature, publicKey), false);
+  } finally {
+    chutes.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("agent.mjs asks a busy Chutes again before it gives up", async () => {
+  const chutes = await standIn(() => (chutes.requests.length === 1 ? { status: 503, json: { detail: "No instances available" } } : { json: { choices: [{ message: { content: "Second time." }, finish_reason: "stop" }] } }));
+  try {
+    const out = await script("agent.mjs", { CHUTES_API_KEY: "k", CHUTES_BASE_URL: chutes.url }, "Task");
+    assert.equal(out.code, 0);
+    assert.equal(out.stdout, "Second time.");
+    assert.match(out.stderr, /Chutes answered 503; asking again in 5 seconds/);
+    assert.equal(chutes.requests.length, 2);
+  } finally {
+    chutes.close();
+  }
+});
+
 test("agent.mjs prints nothing and exits 1 when Chutes fails, cuts the answer off or echoes the key", async () => {
   const replies = [
-    [() => ({ status: 429, json: { detail: "No instances available" } }), /Chutes answered 429: \{"detail":"No instances available"\}/],
-    [() => ({ status: 502, json: "<html>Bad gateway</html>" }), /Chutes answered 502: <html>Bad gateway<\/html>/],
+    [() => ({ status: 402, json: { detail: "Insufficient balance" } }), /Chutes answered 402: \{"detail":"Insufficient balance"\}/],
+    [() => ({ status: 200, json: "<html>Not JSON</html>" }), /Chutes answered 200: <html>Not JSON<\/html>/],
     [() => ({ json: { choices: [{ message: { content: "Half an ans" }, finish_reason: "length" }] } }), /used all 8000 tokens/],
     [() => ({ json: { choices: [{ message: { content: "" } }] } }), /returned no answer text/],
     [(request) => ({ status: 401, json: { detail: `Invalid token ${request.authorization}` } }), /Invalid token Bearer <key>/],

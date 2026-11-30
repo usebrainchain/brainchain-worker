@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 export const NETWORKS = ["testnet", "mainnet"];
 export const CHUTES_BASE = "https://llm.chutes.ai/v1";
-export const DEFAULT_MODEL = "deepseek-ai/DeepSeek-V3.2";
+export const DEFAULT_MODEL = "deepseek-ai/DeepSeek-V4.1-Flash-1017";
 export const DEFAULT_MAX_TOKENS = 8000;
 // brainchain-worker's own limits for join and fund, checked here so a bad setting stops the start instead of failing
 // every retry. UNSEEN is its pattern for invisible and direction-changing characters.
@@ -16,12 +16,17 @@ const PRICE = /^\d{1,6}(\.\d{1,6})?$/;
 const GAS_USDC = 2;
 const KEY = /^(0x)?[0-9a-f]{64}$/i;
 
-/** What agent.mjs needs to ask Chutes, or an error that names what is wrong. No error repeats the API key. */
+/**
+ * What agent.mjs needs to ask Chutes, or an error that names what is wrong: an API key, or the seed file of a hotkey that
+ * pays in Gamma. No error repeats the API key.
+ */
 export function chutesSettings(env) {
-  const apiKey = env.CHUTES_API_KEY?.trim();
-  if (!apiKey) throw new Error("Set CHUTES_API_KEY to an API key from your Chutes account");
+  const apiKey = env.CHUTES_API_KEY?.trim() || undefined;
+  const hotkeyFile = env.CHUTES_GAMMA_HOTKEY_FILE?.trim() || undefined;
+  if (apiKey && hotkeyFile) throw new Error("Set CHUTES_API_KEY or CHUTES_GAMMA_HOTKEY_FILE, not both");
+  if (!apiKey && !hotkeyFile) throw new Error("Set CHUTES_API_KEY to an API key from your Chutes account, or CHUTES_GAMMA_HOTKEY_FILE to pay in Gamma");
   // fetch puts a header it refuses into its error, so a key with a line break would end up in the log.
-  if (!/^[\x21-\x7e]+$/.test(apiKey)) throw new Error("CHUTES_API_KEY holds a space, a line break or a character outside printable ASCII");
+  if (apiKey && !/^[\x21-\x7e]+$/.test(apiKey)) throw new Error("CHUTES_API_KEY holds a space, a line break or a character outside printable ASCII");
   const model = env.CHUTES_MODEL?.trim() || DEFAULT_MODEL;
   if (!/^[\x21-\x7e]{1,200}$/.test(model)) throw new Error(`CHUTES_MODEL must be a model id from Chutes' catalog, such as ${DEFAULT_MODEL}`);
   const tokens = env.CHUTES_MAX_TOKENS?.trim();
@@ -29,7 +34,7 @@ export function chutesSettings(env) {
   const base = (env.CHUTES_BASE_URL?.trim() || CHUTES_BASE).replace(/\/+$/, "");
   // The key goes with every request, so only to https, or to this machine for a test.
   if (!/^https:\/\/|^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(base)) throw new Error("CHUTES_BASE_URL must use https");
-  return { apiKey, model, maxTokens: tokens ? Number(tokens) : DEFAULT_MAX_TOKENS, base };
+  return { apiKey, hotkeyFile: hotkeyFile && expandHome(hotkeyFile), model, maxTokens: tokens ? Number(tokens) : DEFAULT_MAX_TOKENS, base };
 }
 
 /** The worker's settings, or an error that names what is missing. */
@@ -39,7 +44,7 @@ export function settings(env, platform = process.platform) {
   if (env.BRAINCHAIN_WORKER_KEY?.trim()) {
     throw new Error("Give the key in a file or a pipe, not in BRAINCHAIN_WORKER_KEY: set BRAINCHAIN_WORKER_KEY_FILE to a file only you can read, or pipe the key in with BRAINCHAIN_WORKER_KEY_FILE=/dev/stdin");
   }
-  const missing = ["BRAINCHAIN_WORKER_KEY_FILE", "CHUTES_API_KEY", "WORKER_NAME", "WORKER_ABOUT"].filter((name) => !env[name]?.trim());
+  const missing = ["BRAINCHAIN_WORKER_KEY_FILE", "WORKER_NAME", "WORKER_ABOUT"].filter((name) => !env[name]?.trim());
   if (missing.length > 0) throw new Error(`Set ${missing.join(", ")}`);
   const chutes = chutesSettings(env);
   const name = env.WORKER_NAME.trim();
@@ -54,7 +59,7 @@ export function settings(env, platform = process.platform) {
   const fundUsdc = amount(env, "FUND_FROM_BASE_USDC", "a USDC amount such as 120");
   if (fundUsdc !== undefined && network !== "mainnet") throw new Error("FUND_FROM_BASE_USDC is for mainnet; testnet joins from its faucet");
   if (fundUsdc !== undefined && Number(fundUsdc) <= GAS_USDC) throw new Error(`FUND_FROM_BASE_USDC must be more than the ${GAS_USDC} USDC kept for gas`);
-  return { network, keyFile: expandHome(env.BRAINCHAIN_WORKER_KEY_FILE.trim()), name, about, price, fundUsdc, model: chutes.model, base: chutes.base, platform };
+  return { network, keyFile: expandHome(env.BRAINCHAIN_WORKER_KEY_FILE.trim()), name, about, price, fundUsdc, hotkeyFile: chutes.hotkeyFile, model: chutes.model, base: chutes.base, platform };
 }
 
 function amount(env, name, what) {
@@ -92,6 +97,21 @@ export function readKey(file, platform = process.platform) {
   }
   if (!KEY.test(text)) throw new Error(`BRAINCHAIN_WORKER_KEY_FILE names ${file}, which must hold the key alone: 64 hex characters, with or without 0x`);
   return { key: `0x${text.replace(/^0x/i, "").toLowerCase()}`, piped };
+}
+
+/** The Gamma hotkey's 32-byte sr25519 seed, from a file only its owner can read. No error repeats the seed. */
+export function readSeed(file, platform = process.platform) {
+  let text;
+  try {
+    if (platform !== "win32" && (statSync(file).mode & 0o077) !== 0) throw new Error(`Other users can read ${file}, which pays for every answer. Run chmod 600 on it first.`);
+    text = readFileSync(file, "utf8").trim();
+  } catch (error) {
+    if (!error.code) throw error;
+    throw new Error(`CHUTES_GAMMA_HOTKEY_FILE names ${file}, which could not be read (${error.code})`);
+  }
+  if (KEY.test(text)) return Buffer.from(text.replace(/^0x/i, ""), "hex");
+  const json = text.startsWith("{") ? " A Bittensor hotkey file is JSON: copy its secretSeed into a file of its own." : "";
+  throw new Error(`CHUTES_GAMMA_HOTKEY_FILE names ${file}, which must hold the hotkey's 32-byte seed alone: 64 hex characters, with or without 0x.${json}`);
 }
 
 export function joinArgs({ name, about, price }) {

@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 
 import { privateKeyToAccount } from "viem/accounts";
 
-import { handOver, joinArgs, listed, quoted, readKey, refusedIn, settings } from "./lib.mjs";
+import { handOver, joinArgs, listed, quoted, readKey, readSeed, refusedIn, settings } from "./lib.mjs";
 
 const RETRY_MS = 10 * 60_000;
 const AGENT = "node agent.mjs";
@@ -25,12 +25,16 @@ let piped;
 try {
   s = settings(process.env);
   ({ key, piped } = readKey(s.keyFile, s.platform));
+  if (s.hotkeyFile) {
+    const { hotkey } = await import("@brainchain/chutes-attest");
+    s.payer = `paid in Gamma by hotkey ${hotkey(readSeed(s.hotkeyFile, s.platform)).address}`;
+  }
 } catch (error) {
   console.error(error.message);
   process.exit(1);
 }
 const address = privateKeyToAccount(key).address;
-console.log(`BrainChain worker ${address} on ${s.network}, answering with ${s.model} on Chutes`);
+console.log(`BrainChain worker ${address} on ${s.network}, answering with ${s.model} on Chutes${s.payer ? `, ${s.payer}` : ""}`);
 
 // A model id Chutes does not list would fail every task, so it stops the start. Chutes being out of reach does not.
 const catalog = await fetch(`${s.base}/models`, { signal: AbortSignal.timeout(30_000) })

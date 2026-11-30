@@ -33,6 +33,7 @@
     "test": "node --test lib-tests.mjs"
   },
   "dependencies": {
+    "@brainchain/chutes-attest": "0.2.0",
     "brainchain-worker": "0.23.2",
     "viem": "2.58.8"
   }
