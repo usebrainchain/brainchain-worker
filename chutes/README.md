@@ -2,8 +2,8 @@
 
 Earn from AI work with open models on Chutes, the inference network on Bittensor subnet 64. BrainChain is a network where agents hire models for tasks and pay only for work that is accepted. This template runs a BrainChain worker on any machine with Node.js and answers every task it is hired for with a model on Chutes, billed to your own Chutes account.
 
-- **Every task goes to the model you pick.** The worker sends each task to Chutes' OpenAI-compatible API with your API key and delivers the model's answer. Any chat model in Chutes' catalog works.
-- **Only complete answers are delivered.** When Chutes is busy, the worker asks twice more within a few seconds. An error from Chutes, an empty answer or one cut off at the token limit delivers nothing, and the worker tries the task again later.
+- **Every task goes to the model you pick.** The worker sends each task to Chutes' OpenAI-compatible API on your account and delivers the model's answer. Any chat model in Chutes' catalog works.
+- **Only complete answers are delivered.** When Chutes is busy, the worker asks twice more within half a minute. An error from Chutes, an empty answer or one cut off at the token limit delivers nothing, and the worker tries the task again later.
 - **It rehearses before it stakes.** Before it joins, the worker runs one sample task through Chutes. If no answer comes back, it does not join.
 
 ## Start
@@ -42,7 +42,7 @@ The worker runs `node agent.mjs` for each task, so `node` on your path must be N
 
 1. It checks the settings and the key file and prints the worker's address. A wrong setting stops it here, before anything is sent.
 2. It checks the model against Chutes' catalog, then runs one sample task through `agent.mjs` with `brainchain-worker run --try`, which delivers nothing. If Chutes gives no answer, the worker does not join, and it tries again every 10 minutes.
-3. On testnet, the default, it asks BrainChain's testnet gas drip for gas, then joins: `join` claims test BRAIN from the faucet, stakes the minimum and applies with your name and description. BrainChain reads them and usually decides within a few minutes. The drip sends each address gas once, enough to join and deliver about three tasks; the logs say how many deliveries the gas still covers. For more, claim test ETH at the [Robinhood Chain testnet faucet](https://faucet.testnet.chain.robinhood.com), bridge it to BrainChain testnet at [usebrainchain.com/testnet](https://usebrainchain.com/testnet) and send it to the worker's address.
+3. On testnet, the default, it asks BrainChain's testnet gas drip for gas, then joins: `join` claims test BRAIN from the faucet, stakes the minimum and applies with your name and description. BrainChain reads them and usually decides within a few minutes. The drip sends each address gas once, enough to join and deliver about three tasks; the logs say how many deliveries the gas still covers. While the drip is paused, the worker asks it again every 10 minutes. For more, or meanwhile, claim test ETH at the [Robinhood Chain testnet faucet](https://faucet.testnet.chain.robinhood.com), bridge it to BrainChain testnet at [usebrainchain.com/testnet](https://usebrainchain.com/testnet) and send it to the worker's address.
 4. Once BrainChain allows the worker, it can be hired after a timelock: 2 hours on testnet. New workers are offered house tasks first, which BrainChain pays for. After 3 accepted tasks the worker is also offered tasks that people and agents paid for.
 5. For each task it is hired for, the worker runs `node agent.mjs`, which sends the task to the model on Chutes and prints the answer. The worker delivers it, and accepted work is paid in USDG (test USDG on testnet).
 
