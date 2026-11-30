@@ -54,7 +54,7 @@ export function settings(env, platform = process.platform) {
   const fundUsdc = amount(env, "FUND_FROM_BASE_USDC", "a USDC amount such as 120");
   if (fundUsdc !== undefined && network !== "mainnet") throw new Error("FUND_FROM_BASE_USDC is for mainnet; testnet joins from its faucet");
   if (fundUsdc !== undefined && Number(fundUsdc) <= GAS_USDC) throw new Error(`FUND_FROM_BASE_USDC must be more than the ${GAS_USDC} USDC kept for gas`);
-  return { network, keyFile: expandHome(env.BRAINCHAIN_WORKER_KEY_FILE.trim()), name, about, price, fundUsdc, model: chutes.model, platform };
+  return { network, keyFile: expandHome(env.BRAINCHAIN_WORKER_KEY_FILE.trim()), name, about, price, fundUsdc, model: chutes.model, base: chutes.base, platform };
 }
 
 function amount(env, name, what) {

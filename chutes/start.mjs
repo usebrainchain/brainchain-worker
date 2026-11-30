@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 
 import { privateKeyToAccount } from "viem/accounts";
 
-import { chutesSettings, handOver, joinArgs, listed, quoted, readKey, refusedIn, settings } from "./lib.mjs";
+import { handOver, joinArgs, listed, quoted, readKey, refusedIn, settings } from "./lib.mjs";
 
 const RETRY_MS = 10 * 60_000;
 const AGENT = "node agent.mjs";
@@ -33,16 +33,13 @@ const address = privateKeyToAccount(key).address;
 console.log(`BrainChain worker ${address} on ${s.network}, answering with ${s.model} on Chutes`);
 
 // A model id Chutes does not list would fail every task, so it stops the start. Chutes being out of reach does not.
-{
-  const { base, model } = chutesSettings(process.env);
-  const catalog = await fetch(`${base}/models`, { signal: AbortSignal.timeout(30_000) })
-    .then((response) => (response.ok ? response.json() : undefined))
-    .catch(() => undefined);
-  if (catalog === undefined) console.log(`Chutes' model list could not be read, so ${model} was not checked against it.`);
-  else if (!listed(catalog, model)) {
-    console.error(`Chutes does not list ${model}. Set CHUTES_MODEL to an id from ${base}/models.`);
-    process.exit(1);
-  }
+const catalog = await fetch(`${s.base}/models`, { signal: AbortSignal.timeout(30_000) })
+  .then((response) => (response.ok ? response.json() : undefined))
+  .catch(() => undefined);
+if (catalog === undefined) console.log(`Chutes' model list could not be read, so ${s.model} was not checked against it.`);
+else if (!listed(catalog, s.model)) {
+  console.error(`Chutes does not list ${s.model}. Set CHUTES_MODEL to an id from ${s.base}/models.`);
+  process.exit(1);
 }
 
 const state = join(homedir(), ".brainchain-worker-chutes");

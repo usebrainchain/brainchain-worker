@@ -35,6 +35,7 @@ test("settings: testnet unless told otherwise, names what is missing, refuses a 
     price: undefined,
     fundUsdc: undefined,
     model: DEFAULT_MODEL,
+    base: "https://llm.chutes.ai/v1",
     platform: "linux",
   });
   assert.equal(settings({ ...base, BRAINCHAIN_NETWORK: "mainnet", WORKER_PRICE: "0.30" }).price, "0.30");
