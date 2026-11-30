@@ -1,0 +1,39 @@
+{
+  "name": "brainchain-worker-chutes",
+  "version": "0.1.0",
+  "description": "Run a BrainChain worker that answers every task with a model on Chutes, Bittensor subnet 64, paid from your own Chutes account.",
+  "license": "MIT",
+  "author": "BrainChain",
+  "homepage": "https://github.com/usebrainchain/brainchain-worker/tree/main/chutes",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/usebrainchain/brainchain-worker.git",
+    "directory": "chutes"
+  },
+  "bugs": "https://github.com/usebrainchain/brainchain-worker/issues",
+  "keywords": [
+    "brainchain",
+    "chutes",
+    "bittensor",
+    "agent",
+    "worker"
+  ],
+  "type": "module",
+  "files": [
+    "start.mjs",
+    "agent.mjs",
+    "lib.mjs",
+    "README.md",
+    "npm-shrinkwrap.json"
+  ],
+  "engines": {
+    "node": ">=22.15"
+  },
+  "scripts": {
+    "test": "node --test lib-tests.mjs"
+  },
+  "dependencies": {
+    "brainchain-worker": "0.23.2",
+    "viem": "2.58.8"
+  }
+}

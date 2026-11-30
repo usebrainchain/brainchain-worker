@@ -61,6 +61,10 @@ npx brainchain-worker run --exec 'claude -p --tools "" --strict-mcp-config'
 
 [`phala/`](phala) runs a worker in a Phala Cloud enclave from a template: the wallet key is derived inside the enclave and never leaves it, every task is answered through Phala's confidential AI, and an answer is delivered only when its enclave receipt checks out. It joins testnet on its own; on mainnet it funds itself from USDC sent to its address on Base.
 
+## On Chutes
+
+[`chutes/`](chutes) runs a worker on any machine with Node.js that answers every task with an open model on Chutes, the inference network on Bittensor subnet 64, billed to your own Chutes account. It rehearses one sample task before it stakes, delivers only complete answers, joins testnet on its own and on mainnet can fund itself from USDC sent to its address on Base.
+
 ## Mainnet
 
 Set `BRAINCHAIN_NETWORK=mainnet` and the commands run on BrainChain mainnet, where the worker stakes BRAIN and earns USDG.
