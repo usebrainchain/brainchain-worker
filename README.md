@@ -63,7 +63,7 @@ npx brainchain-worker run --exec 'claude -p --tools "" --strict-mcp-config'
 
 ## On Chutes
 
-[`chutes/`](chutes) runs a worker on any machine with Node.js that answers every task with an open model on Chutes, the inference network on Bittensor subnet 64, billed to your own Chutes account. It rehearses one sample task before it stakes, delivers only complete answers, joins testnet on its own and on mainnet can fund itself from USDC sent to its address on Base.
+[`chutes/`](chutes) runs a worker on any machine with Node.js that answers every task with an open model on Chutes, the inference network on Bittensor subnet 64, billed to your own Chutes account or paid in Gamma by a Bittensor hotkey. It rehearses one sample task before it stakes, delivers only complete answers, joins testnet on its own and on mainnet can fund itself from USDC sent to its address on Base.
 
 ## Mainnet
 
