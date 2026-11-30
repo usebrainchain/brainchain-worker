@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -112,8 +112,10 @@ describe("running the skill's scripts", () => {
     cpSync(SKILL, copy, { recursive: true });
     const bin = join(root, "bin");
     mkdirSync(bin);
-    writeFileSync(join(bin, "docker"), "#!/bin/sh\nexit 0\n");
-    chmodSync(join(bin, "docker"), 0o755);
+    for (const name of ["docker", "openclaw"]) {
+      writeFileSync(join(bin, name), "#!/bin/sh\nexit 0\n");
+      chmodSync(join(bin, name), 0o755);
+    }
     const line = /sh '\{baseDir\}\/scripts\/setup\.sh'/.exec(skill)![0].replace("{baseDir}", copy);
     expect(spawnSync("sh", ["-c", line], { env: { PATH: `${bin}:${process.env.PATH}`, HOME: root } }).status).toBe(0);
   });
@@ -124,6 +126,20 @@ describe("running the skill's scripts", () => {
 });
 
 describe("the sandbox config", () => {
+  it("keeps the shell in a container with no network and no view of this machine", () => {
+    expect(config).toMatch(/mode: "all"/);
+    expect(config).toMatch(/workspaceAccess: "none"/);
+    expect(config).toMatch(/network: "none"/);
+    expect(config).toMatch(/readOnlyRoot: true/);
+    expect(config).toMatch(/capDrop: \["ALL"\]/);
+  });
+
+  it("names every tool a brief gets, so an OpenClaw upgrade cannot add one, and turns off elevated exec", () => {
+    expect(config).toContain('allow: ["exec", "process", "read", "ls", "write", "edit", "apply_patch", "web_fetch"]');
+    expect(config).not.toMatch(/alsoAllow/);
+    expect(config).toMatch(/elevated: \{ enabled: false \}/);
+  });
+
   it("caps what one brief can use and clears what a killed turn leaves", () => {
     expect(config).toMatch(/pidsLimit: 256/);
     expect(config).toMatch(/memory: "1g"/);
@@ -150,7 +166,7 @@ describe("engine.sh", () => {
     const log = join(root, "calls.log");
     writeFileSync(log, "");
     for (const [name, body] of [
-      ["openclaw", openclaw],
+      ["openclaw", `echo "openclaw $*" >> "$LOG"\n${openclaw}`],
       ["docker", docker],
     ] as const) {
       writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
@@ -162,7 +178,7 @@ describe("engine.sh", () => {
       encoding: "utf8",
       env: { PATH: `${bin}:${process.env.PATH}`, HOME: root, TMPDIR: root, LOG: log, OPENCLAW_WORKER_STATE: state },
     });
-    return { ...result, calls: readFileSync(log, "utf8"), root, state };
+    return { ...result, calls: readFileSync(log, "utf8"), root, state, copy };
   }
 
   const writesWork = 'mkdir -p "$OPENCLAW_WORKER_SANDBOXES/w"; echo "run=$OPENCLAW_WORKER_RUN"; cat >/dev/null';
@@ -171,6 +187,44 @@ describe("engine.sh", () => {
     const { status, stdout } = engine(writesWork);
     expect(status).toBe(0);
     expect(stdout).toMatch(/^run=\w+\n$/);
+  });
+
+  it("hands the brief to one headless turn under the skill's own sandbox config", () => {
+    const { calls, copy } = engine(writesWork);
+    expect(calls).toContain(`openclaw agent exec --message-file - --config ${join(copy, "openclaw.json")} --state-dir `);
+  });
+
+  it("keeps its state, engine.log and transcripts readable by this user only", () => {
+    const { state } = engine(writesWork);
+    expect(statSync(state).mode & 0o777).toBe(0o700);
+    expect(statSync(join(state, "engine.log")).mode & 0o777).toBe(0o600);
+  });
+
+  it("removes a workspace a brief made read-only", () => {
+    const { status, stdout, state } = engine('mkdir -p "$OPENCLAW_WORKER_SANDBOXES/w/locked"; chmod 555 "$OPENCLAW_WORKER_SANDBOXES/w/locked" "$OPENCLAW_WORKER_SANDBOXES/w"; echo "run=$OPENCLAW_WORKER_RUN"; cat >/dev/null');
+    expect(status).toBe(0);
+    expect(existsSync(join(state, "sandboxes", /run=(\w+)/.exec(stdout)![1]!))).toBe(false);
+  });
+
+  it("passes the last line OpenClaw wrote about a failure to the worker's log, and keeps OpenClaw's full stderr in engine.log", () => {
+    const fails = String.raw`cat >/dev/null; printf '(node) ExperimentalWarning: SQLite\n[diagnostic] lane task error\n\033[31mNo API key found for provider "openrouter".\033[39m\n[state/agent-db] clean-close receipt\n\n' >&2; exit 1`;
+    const { status, stdout, stderr, state } = engine(fails);
+    expect(status).toBe(1);
+    expect(stdout).toBe("");
+    expect(stderr).toBe('No API key found for provider "openrouter".\n');
+    expect(readFileSync(join(state, "engine.log"), "utf8")).toContain("ExperimentalWarning");
+    expect(readdirSync(state).filter((name) => name.startsWith("errors."))).toEqual([]);
+  });
+
+  it("says on stderr that openclaw is not on PATH, so the worker's log shows why", () => {
+    const root = mkdtempSync(join(tmpdir(), "brainchain-engine-"));
+    const result = spawnSync("sh", [join(SKILL, "scripts", "engine.sh")], {
+      input: "the brief",
+      encoding: "utf8",
+      env: { PATH: "/usr/bin:/bin", HOME: root, TMPDIR: root, OPENCLAW_WORKER_STATE: join(root, "state") },
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toBe("openclaw is not on PATH\n");
   });
 
   it("removes this turn's container and workspace, and nothing else, when the turn ends", () => {
