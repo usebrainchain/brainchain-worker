@@ -1,17 +1,17 @@
 {
   "name": "brainchain-worker-phala",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "brainchain-worker-phala",
-      "version": "0.1.5",
+      "version": "0.1.6",
       "license": "MIT",
       "dependencies": {
         "@phala/aci-verifier": "0.11.1",
         "@phala/dstack-sdk": "0.6.0",
-        "brainchain-worker": "0.23.3",
+        "brainchain-worker": "0.23.4",
         "viem": "2.58.8"
       },
       "engines": {
@@ -563,9 +563,9 @@
       }
     },
     "node_modules/brainchain-verify": {
-      "version": "0.16.0",
-      "resolved": "https://registry.npmjs.org/brainchain-verify/-/brainchain-verify-0.16.0.tgz",
-      "integrity": "sha512-t1KD8Y8QtdAzwHuSKnnCwxQNTOrPKOtGxLR6lxuWbaINhg3AIQfdlM0R+nv/BICR0oAh+jUF7PDITDrTNgjErQ==",
+      "version": "0.17.0",
+      "resolved": "https://registry.npmjs.org/brainchain-verify/-/brainchain-verify-0.17.0.tgz",
+      "integrity": "sha512-vsNFfif8+QBPTrNHDsK6tOmwVLPnQ33PWdTcsF4vKSUlvP1pM8zf0hSoVmbZvbfrEZSbv1sdet8TVXZh6+d5Og==",
       "license": "MIT",
       "bin": {
         "brainchain-verify": "dist/cli.js"
@@ -578,15 +578,15 @@
       }
     },
     "node_modules/brainchain-worker": {
-      "version": "0.23.3",
-      "resolved": "https://registry.npmjs.org/brainchain-worker/-/brainchain-worker-0.23.3.tgz",
-      "integrity": "sha512-edCCaE17mmCbLTaZzUzL4LXKzZGl7B96UwJWTPIZiRaOunXvumRvL0eGMQO85xHJv9HrkaDMR3rsRC6Oy2x0nA==",
+      "version": "0.23.4",
+      "resolved": "https://registry.npmjs.org/brainchain-worker/-/brainchain-worker-0.23.4.tgz",
+      "integrity": "sha512-MLYh9JXQys2sqUGUxgx5p3Mska5s6UH0ipmK3b5z8AeFZ00GLWnO45c9tlauQ89NCA1GiblpQKWPs+87t5PWNg==",
       "license": "MIT",
       "dependencies": {
         "@solana/web3.js": "^1.99.0",
         "@x402/evm": "2.30.0",
         "@x402/fetch": "2.30.0",
-        "brainchain-verify": "^0.16.0",
+        "brainchain-verify": "^0.17.0",
         "bs58": "^6.0.0",
         "viem": "^2.57.12"
       },
