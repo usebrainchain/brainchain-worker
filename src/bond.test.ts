@@ -24,7 +24,7 @@ const shipped = (async () => ({ ok: true, json: async () => page })) as unknown 
 const task = (overrides: Partial<TaskFacts> = {}): TaskFacts => ({ poster: POSTER, bounty: USDG("1"), deadline: NOW + 86_400n, status: Status.Hired, model: `0x${"0".repeat(24)}${ACCOUNT.slice(2)}`, ...overrides });
 const view = (overrides: Partial<BondView> = {}): BondView => ({ deed: 4n, task: 12n, board: MAINNET.contracts.taskBoard, amount: USDG("5"), deadline: NOW + 86_400n + BOND_LEAD_SEC, status: DeedStatus.Open, ruling: 0, remainderBps: 0, checkMetAt: 0n, settledAt: 0n, refundTo: POSTER, ...overrides });
 
-function fakeChain(options: { task?: TaskFacts; bonds?: BondView[]; usdg?: bigint; eth?: bigint; allowance?: bigint; owed?: bigint; proof?: bigint; payer?: Address } = {}) {
+function fakeChain(options: { task?: TaskFacts; bonds?: BondView[]; usdg?: bigint; eth?: bigint; allowance?: bigint; owed?: bigint; proof?: bigint } = {}) {
   return {
     account: ACCOUNT,
     task: vi.fn(async () => options.task),
@@ -39,7 +39,6 @@ function fakeChain(options: { task?: TaskFacts; bonds?: BondView[]; usdg?: bigin
     proofOf: vi.fn(async () => options.proof ?? 0n),
     owed: vi.fn(async () => options.owed ?? 0n),
     withdraw: vi.fn(async () => ({ amount: options.owed ?? 0n, tx: TX })),
-    payerOf: vi.fn(async () => options.payer),
   } satisfies BondChain;
 }
 
@@ -63,16 +62,13 @@ describe("ShippedDeeds' enums", () => {
 describe("bondTerms", () => {
   it("builds the terms Shipped's create accepts for a check-only bond, keyed by board and task, with the refund side named", () => {
     const board = MAINNET.contracts.taskBoard;
-    const terms = bondTerms(config, { id: 12n, refundTo: POSTER, paidThroughDesk: false, deadline: NOW }, { address: board, chainId: MAINNET.chainId });
+    const terms = bondTerms(config, { id: 12n, refundTo: POSTER, deadline: NOW }, { address: board, chainId: MAINNET.chainId });
     expect(terms.title).toBe("BrainChain task #12");
     expect(Buffer.byteLength(terms.title)).toBeLessThanOrEqual(96);
     expect(Buffer.byteLength(terms.milestone)).toBeLessThanOrEqual(2048);
     expect(terms.milestone).toContain(`proofOf(${board}, 12) >= 1`);
     expect(terms.milestone).toContain(INDEX);
-    expect(terms.milestone).toContain(`paid to ${POSTER}, the task's poster`);
-    expect(bondTerms(config, { id: 12n, refundTo: ACCOUNT, paidThroughDesk: true, deadline: NOW }, { address: board, chainId: MAINNET.chainId }).milestone).toContain(
-      `paid to ${ACCOUNT}, the agent that paid BrainChain's desk for the task`,
-    );
+    expect(terms.milestone).toContain(`paid to ${POSTER}, the task's poster. For a task paid through BrainChain's desk, the poster is the desk, which passes the bond on to the agent that paid.`);
     expect(terms).toMatchObject({
       project: "0x0000000000000000000000000000000000000000",
       projectKind: 0,
@@ -113,7 +109,7 @@ describe("bond", () => {
       [
         "Bond 5.00 USDG on task 12 (bounty 1.00 USDG, deadline 2027-01-16T08:00:00Z).",
         `  Released by the task's Proof: 4.95 USDG back after Shipped's 1% fee (0.05 USDG), collected with ${cli("bond claim 12")}.`,
-        "  Missed: if no Proof is recorded by 2027-01-19T08:00:00Z, the 5.00 USDG goes to 0x00000000000000000000000000000000000000D1, the poster.",
+        "  Missed: if no Proof is recorded by 2027-01-19T08:00:00Z, the 5.00 USDG goes to 0x00000000000000000000000000000000000000D1, the task's poster, which for a task paid through BrainChain's desk is the desk, passing it on to the agent that paid.",
         `  Gas now: about ${(Number(GAS.create + GAS.approve) * 0.02) / 1e9} ETH on Robinhood Chain for the approval and the bond at 0.02 gwei; the claim later costs about ${(Number(GAS.withdraw) * 0.02) / 1e9} ETH.`,
       ].join("\n"),
     );
@@ -139,18 +135,14 @@ describe("bond", () => {
     expect(chain.create).toHaveBeenCalledOnce();
   });
 
-  it("pays the agent that paid the desk for the task, and refuses a task this wallet paid for", async () => {
-    const payer: Address = "0x00000000000000000000000000000000000000E1";
-    const chain = fakeChain({ task: task({ poster: "0x00000000000000000000000000000000000000De" }), payer });
+  it("names the task's poster, the desk for a task paid through it, and never the wallet that paid", async () => {
+    const desk: Address = "0x00000000000000000000000000000000000000De";
+    const chain = fakeChain({ task: task({ poster: desk }) });
     const { lines } = await run(chain, "5", { yes: true });
-    expect(chain.payerOf).toHaveBeenCalledWith(12n);
     const [terms] = chain.create.mock.calls[0]!;
-    expect(terms.refundTo).toBe(payer);
-    expect(terms.milestone).toContain(`paid to ${payer}, the agent that paid BrainChain's desk for the task`);
-    expect(lines[0]).toContain(`the 5.00 USDG goes to ${payer}, the agent that paid for the task.`);
-    const own = fakeChain({ task: task({ poster: "0x00000000000000000000000000000000000000De" }), payer: ACCOUNT });
-    await expect(run(own, "5", { yes: true })).rejects.toThrow("Task 12 was paid for by this wallet.");
-    expect(own.create).not.toHaveBeenCalled();
+    expect(terms.refundTo).toBe(desk);
+    expect(terms.milestone).toContain(`paid to ${desk}, the task's poster. For a task paid through BrainChain's desk, the poster is the desk, which passes the bond on to the agent that paid.`);
+    expect(lines[0]).toContain(`the 5.00 USDG goes to ${desk}, ${MISSED_TO}.`);
   });
 
   it("needs --yes where there is no terminal", async () => {
@@ -277,25 +269,6 @@ describe("bond claim", () => {
     const dry = fakeChain({ bonds: [view({ status: DeedStatus.Settled, remainderBps: 10_000 })], owed: USDG("4.95"), eth: 0n });
     await expect(bondClaim(MAINNET, config, dry, 12n, () => {}, offline)).rejects.toThrow(`${ACCOUNT} has no ETH on Robinhood Chain to pay gas for the claim.`);
     expect(dry.withdraw).not.toHaveBeenCalled();
-  });
-});
-
-describe("who paid for a task, from the service", () => {
-  const account = privateKeyToAccount(`0x${"4f".repeat(32)}`);
-  const BOARD = MAINNET.contracts.taskBoard;
-  const payer: Address = "0x00000000000000000000000000000000000000e1";
-  const asked = (body: unknown) => createBondChain(MAINNET, config, account, (async () => Response.json(body)) as unknown as typeof fetch).payerOf(12n);
-
-  it("takes the payer only from an answer about the board this worker reads", async () => {
-    await expect(asked({ board: BOARD, task: "12", refundTo: payer })).resolves.toBe(payer);
-    await expect(asked({ board: BOARD.toLowerCase(), task: "12", refundTo: null })).resolves.toBeUndefined();
-  });
-
-  it("refuses an answer about another board or none, whatever it names: task ids restart with each board", async () => {
-    const other: Address = "0x00000000000000000000000000000000000000B2";
-    await expect(asked({ board: other, refundTo: payer })).rejects.toThrow(`answered for the task board ${other}, and this worker reads task 12 from ${BOARD}, so who paid for the task cannot be told. Nothing was sent.`);
-    await expect(asked({ refundTo: payer })).rejects.toThrow("answered for an unnamed task board");
-    await expect(asked({ board: other, refundTo: null })).rejects.toThrow("answered for the task board");
   });
 });
 
