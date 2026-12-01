@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -11,6 +12,14 @@ const dir = () => mkdtempSync(join(tmpdir(), "brainchain-worker-"));
 // A home of its own, so nothing here writes to the real one, and a handoff that went there would show.
 beforeAll(() => void vi.stubEnv("HOME", dir()));
 afterAll(() => void vi.unstubAllEnvs());
+
+function thrown(run: () => unknown): string | undefined {
+  try {
+    run();
+  } catch (error) {
+    return (error as Error).message;
+  }
+}
 
 function keyFile(text: string, mode = 0o600): string {
   const file = join(dir(), "worker.key");
@@ -64,7 +73,43 @@ describe("keyText", () => {
     expect(warn).toHaveBeenCalledWith(`warning: other users can read ${open}; run chmod 600 on it`);
     expect(() => keyText({ BRAINCHAIN_WORKER_KEY: KEY, BRAINCHAIN_WORKER_KEY_FILE: open })).toThrow("not both");
     const missing = join(dir(), "absent");
-    expect(() => keyText({ BRAINCHAIN_WORKER_KEY_FILE: missing })).toThrow(`names ${missing}, which could not be read (ENOENT)`);
+    expect(() => keyText({ BRAINCHAIN_WORKER_KEY_FILE: missing })).toThrow("BRAINCHAIN_WORKER_KEY_FILE names a file that could not be read (ENOENT)");
+  });
+
+  it("refuses a key put in the file variable, and never shows it", () => {
+    const hex = KEY.slice(2);
+    for (const value of [KEY, hex, ` ${KEY}\n`, `"${KEY}"`, `'${hex}'`, `0X${hex.toUpperCase()}`]) {
+      const error = thrown(() => keyText({ BRAINCHAIN_WORKER_KEY_FILE: value }));
+      expect(error, value).toBe("BRAINCHAIN_WORKER_KEY_FILE holds a key where a file's path belongs. Set BRAINCHAIN_WORKER_KEY to the key instead, or put the key in a file and set BRAINCHAIN_WORKER_KEY_FILE to its path");
+    }
+  });
+
+  it("never shows a value that names no file, so a mistyped or cut key stays out of the output too", () => {
+    const hex = KEY.slice(2);
+    for (const value of [`${KEY.slice(0, 30)} ${KEY.slice(30)}`, `${KEY}!`, `BRAINCHAIN_WORKER_KEY=${KEY}`, hex.slice(0, 39), `${hex.slice(0, 20)}/${hex.slice(20)}`]) {
+      const error = thrown(() => keyText({ BRAINCHAIN_WORKER_KEY_FILE: value }));
+      expect(error, value).toMatch(/^BRAINCHAIN_WORKER_KEY_FILE names a file that could not be read \(E[A-Z]+\)$/);
+      expect(error).not.toContain("4f4f");
+    }
+  });
+
+  it("reads a file whose path holds hex, through a link, or from a pipe", () => {
+    const folder = dir();
+    const named = join(folder, KEY.slice(2));
+    writeFileSync(named, KEY, { mode: 0o600 });
+    expect(keyText({ BRAINCHAIN_WORKER_KEY_FILE: named })).toBe(KEY);
+    if (process.platform === "win32") return;
+    const link = join(folder, "worker.key");
+    symlinkSync(named, link);
+    expect(keyText({ BRAINCHAIN_WORKER_KEY_FILE: link })).toBe(KEY);
+    const pipe = join(folder, "key.fifo");
+    execFileSync("mkfifo", [pipe]);
+    const writer = spawn("sh", ["-c", `printf %s ${KEY} > "$0"`, pipe]);
+    try {
+      expect(keyText({ BRAINCHAIN_WORKER_KEY_FILE: pipe })).toBe(KEY);
+    } finally {
+      writer.kill();
+    }
   });
 
   it("says whether a key is named, without reading the file", () => {
@@ -80,6 +125,7 @@ describe.skipIf(process.platform === "win32")("refuseReadableKeyFile", () => {
     expect(() => refuseReadableKeyFile("buy-stake", { BRAINCHAIN_WORKER_KEY_FILE: open })).toThrow(`Other users can read ${open}, and buy-stake spends from that key. Run chmod 600 on it first.`);
     expect(() => refuseReadableKeyFile("buy-stake", { BRAINCHAIN_WORKER_KEY_FILE: keyFile(KEY) })).not.toThrow();
     expect(() => refuseReadableKeyFile("buy-stake", { BRAINCHAIN_WORKER_KEY_FILE: join(dir(), "missing.key") })).not.toThrow();
+    expect(() => refuseReadableKeyFile("buy-stake", { BRAINCHAIN_WORKER_KEY_FILE: KEY })).not.toThrow();
     expect(() => refuseReadableKeyFile("buy-stake", { BRAINCHAIN_WORKER_KEY: KEY })).not.toThrow();
   });
 });

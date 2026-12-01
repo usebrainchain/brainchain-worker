@@ -2,15 +2,13 @@
 // key. Relay's quote for each move is one deposit of USDC into its depository on Solana, checked here before signing;
 // the rest of the run, from the arrival on Robinhood Chain to the bridge, is fund's.
 
-import { readFileSync } from "node:fs";
-
 import bs58 from "bs58";
 import { AddressLookupTableAccount, Connection, Keypair, PublicKey, SendTransactionError, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import { formatUnits, type Address } from "viem";
 
 import { reason } from "./chain.js";
 import type { Funding } from "./fund.js";
-import { expandHome, warnIfOthersCanRead } from "./key.js";
+import { readKeyVariable } from "./key.js";
 import { checkReturn, MAX_LOSS, MAX_STAKE_LOSS, NATIVE, RELAY_API, RelayError, relayQuote, SOLANA_CHAIN_ID, SOLANA_USDC, waitForRelay, type RelayQuote, type RelayStatus, type SvmItem } from "./relay.js";
 
 export const SOLANA_RPC = "https://api.mainnet-beta.solana.com";
@@ -36,7 +34,7 @@ export function solanaKeypair(env: NodeJS.ProcessEnv = process.env, warn: (messa
   const file = env.BRAINCHAIN_SOLANA_KEY_FILE?.trim();
   const inline = env.BRAINCHAIN_SOLANA_KEY?.trim();
   if (file && inline) throw new Error("Set BRAINCHAIN_SOLANA_KEY or BRAINCHAIN_SOLANA_KEY_FILE, not both");
-  const raw = file ? readKeyFile(file, warn) : inline;
+  const raw = file ? readKeyVariable("BRAINCHAIN_SOLANA_KEY_FILE", file, warn).text.trim() : inline;
   if (!raw) throw new Error("Set BRAINCHAIN_SOLANA_KEY to the Solana wallet's secret key (base58), or BRAINCHAIN_SOLANA_KEY_FILE to its keypair file");
   try {
     const bytes = raw.startsWith("[") ? Uint8Array.from(JSON.parse(raw) as number[]) : bs58.decode(raw);
@@ -46,15 +44,6 @@ export function solanaKeypair(env: NodeJS.ProcessEnv = process.env, warn: (messa
   }
 }
 
-function readKeyFile(path: string, warn: (message: string) => void): string {
-  const file = expandHome(path);
-  try {
-    warnIfOthersCanRead(file, warn);
-    return readFileSync(file, "utf8").trim();
-  } catch (error) {
-    throw new Error(`BRAINCHAIN_SOLANA_KEY_FILE names ${file}, which could not be read (${(error as NodeJS.ErrnoException).code ?? "unknown error"})`);
-  }
-}
 
 interface DepositWanted {
   owner: string;

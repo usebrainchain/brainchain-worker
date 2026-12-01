@@ -32,6 +32,12 @@ export function takeHandoff(env: NodeJS.ProcessEnv = process.env): void {
 export const keyConfigured = (env: NodeJS.ProcessEnv = process.env) =>
   Boolean(handedOver !== undefined || env[HANDOFF] || env.BRAINCHAIN_WORKER_KEY?.trim() || env.BRAINCHAIN_WORKER_KEY_FILE?.trim());
 
+/**
+ * Whether a key file variable holds a key where a file's path belongs: one long run of letters and digits, as a hex key
+ * or a Solana key in base58 is, quoted or not, or a keypair's byte array.
+ */
+export const holdsKey = (value: string) => /^["'`]?(0x)?[0-9A-Za-z]{40,}["'`]?$/.test(value.trim()) || value.trim().startsWith("[");
+
 /** What is wrong with a key file's text, in words that never repeat any of it. */
 function keyFileProblem(text: string): string | undefined {
   if (text === "") return "is empty";
@@ -59,7 +65,7 @@ export function warnIfOthersCanRead(file: string, warn: (message: string) => voi
 /** Refuses a key file other users can read, for a command that spends from the key; a file that cannot be read is keyText's to report. */
 export function refuseReadableKeyFile(command: string, env: NodeJS.ProcessEnv = process.env): void {
   const path = env.BRAINCHAIN_WORKER_KEY_FILE?.trim();
-  if (!path) return;
+  if (!path || holdsKey(path)) return;
   const file = expandHome(path);
   let open: boolean;
   try {
@@ -70,15 +76,23 @@ export function refuseReadableKeyFile(command: string, env: NodeJS.ProcessEnv = 
   if (open) throw new Error(`Other users can read ${file}, and ${command} spends from that key. Run chmod 600 on it first.`);
 }
 
-function fromFile(path: string, warn: (message: string) => void): string {
+/**
+ * Reads the file a key file variable names. Its value is shown only once it has named a file: until then it may be a
+ * key put in the wrong variable, mistyped or cut short past what holdsKey recognises.
+ */
+export function readKeyVariable(name: string, path: string, warn: (message: string) => void): { file: string; text: string } {
+  if (holdsKey(path)) throw new Error(`${name} holds a key where a file's path belongs. Set ${name.replace(/_FILE$/, "")} to the key instead, or put the key in a file and set ${name} to its path`);
   const file = expandHome(path);
-  let text: string;
   try {
     warnIfOthersCanRead(file, warn);
-    text = readFileSync(file, "utf8");
+    return { file, text: readFileSync(file, "utf8") };
   } catch (error) {
-    throw new Error(`BRAINCHAIN_WORKER_KEY_FILE names ${file}, which could not be read (${(error as NodeJS.ErrnoException).code ?? "unknown error"})`);
+    throw new Error(`${name} names a file that could not be read (${(error as NodeJS.ErrnoException).code ?? "unknown error"})`);
   }
+}
+
+function fromFile(path: string, warn: (message: string) => void): string {
+  const { file, text } = readKeyVariable("BRAINCHAIN_WORKER_KEY_FILE", path, warn);
   const key = text.trim();
   const problem = keyFileProblem(key);
   if (problem) throw new Error(`BRAINCHAIN_WORKER_KEY_FILE names ${file}, which ${problem}. It must hold the key alone: 64 hex characters, with or without 0x`);

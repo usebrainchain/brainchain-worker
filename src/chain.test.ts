@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer as createNetServer, type AddressInfo } from "node:net";
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
@@ -24,7 +24,7 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 
 import { taskBoardAbi, workerStakingAbi } from "./abi.js";
-import { appealAbi, createChain, declaredBuild, erc20Abi, faucetReopens, fetchBrief, NotWaiting, PermanentError, reason, requireChainId, resultMessage, Status, submitFailure, unhealthy, workerId } from "./chain.js";
+import { appealAbi, createChain, declaredBuild, erc20Abi, faucetReopens, fetchBrief, NotWaiting, PermanentError, pinnedGet, reason, requireChainId, resultMessage, Status, submitFailure, unhealthy, workerId, type BriefGet } from "./chain.js";
 import { cli } from "./invoked.js";
 import { MAINNET, resolveNetwork, TESTNET } from "./network.js";
 import { flightLine } from "./standing.js";
@@ -49,17 +49,17 @@ describe("fetchBrief", () => {
   });
 
   it("fetches only from public hosts", async () => {
-    const fetcher = vi.fn<typeof fetch>();
+    const fetcher = vi.fn<BriefGet>();
     for (const host of ["127.0.0.1", "2130706433", "[::1]", "localhost", "api.localhost", "printer.local", "metadata.google.internal", "intranet"]) {
       await expect(fetchBrief(`https://${host}/brief.json`, briefHash, fetcher)).rejects.toThrow("not a public host");
     }
     expect(fetcher).not.toHaveBeenCalled();
-    const ok = vi.fn<typeof fetch>(async () => new Response(brief));
+    const ok = vi.fn<BriefGet>(async () => new Response(brief));
     expect(await fetchBrief("https://briefs.example.com/1.json", briefHash, ok, publicDns)).toBe(brief);
   });
 
   it("refuses a public name that points at a private address", async () => {
-    const fetcher = vi.fn<typeof fetch>();
+    const fetcher = vi.fn<BriefGet>();
     for (const address of ["127.0.0.1", "10.0.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1"]) {
       const dns = async () => ["93.184.215.14", address];
       await expect(fetchBrief("https://127.0.0.1.nip.io/brief.json", briefHash, fetcher, dns)).rejects.toThrow("points at a private address");
@@ -68,11 +68,27 @@ describe("fetchBrief", () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
+  it("looks the name up once and connects to the addresses it checked, under the brief's own name", async () => {
+    const lookups = vi.fn(async () => ["93.184.215.14", "2606:2800:21f:cb07:6820:80da:af6b:8b2c"]);
+    const get = vi.fn<BriefGet>(async () => new Response(brief));
+    expect(await fetchBrief("https://briefs.example.com/1.json", briefHash, get, lookups)).toBe(brief);
+    expect(lookups).toHaveBeenCalledOnce();
+    const [url, addresses] = get.mock.calls[0]!;
+    expect(url.href).toBe("https://briefs.example.com/1.json");
+    expect(addresses).toEqual(["93.184.215.14", "2606:2800:21f:cb07:6820:80da:af6b:8b2c"]);
+  });
+
+  it("follows no redirect, and tries again later on one", async () => {
+    const moved = fetchBrief("https://briefs.example.com/1.json", briefHash, async () => new Response(null, { status: 302, headers: { location: "https://169.254.169.254/" } }), publicDns);
+    await expect(moved).rejects.toThrow("The brief answered 302, a redirect, which the worker does not follow");
+    await expect(moved).rejects.not.toThrow(PermanentError);
+  });
+
   it("retries a name that does not resolve", async () => {
     const failing = async () => {
       throw new Error("getaddrinfo ENOTFOUND");
     };
-    const result = fetchBrief("https://briefs.example.com/1.json", briefHash, vi.fn<typeof fetch>(), failing);
+    const result = fetchBrief("https://briefs.example.com/1.json", briefHash, vi.fn<BriefGet>(), failing);
     await expect(result).rejects.toThrow("did not resolve");
     await expect(result).rejects.not.toThrow(PermanentError);
   });
@@ -87,6 +103,26 @@ describe("fetchBrief", () => {
     });
     await expect(fetchBrief("https://briefs.example.com/big.json", briefHash, async () => new Response(endless), publicDns)).rejects.toThrow("larger than 256 KB");
     expect(pulled).toBeLessThan(10);
+  });
+});
+
+describe("pinnedGet", () => {
+  it("connects to the address it is given, with the brief's name in TLS, and never looks the name up", async () => {
+    // A name under .invalid never resolves, so a connection that arrives came from the address alone.
+    let arrived: (bytes: Buffer) => void;
+    const hello = new Promise<Buffer>((resolve) => (arrived = resolve));
+    const server = createNetServer((socket) => socket.once("data", (bytes) => (arrived(bytes), socket.destroy())));
+    await new Promise<void>((listening) => server.listen(0, "127.0.0.1", listening));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const get = pinnedGet(new URL(`https://brief.rebind.invalid:${port}/1.json`), ["127.0.0.1"], AbortSignal.timeout(5_000));
+      const bytes = await hello;
+      expect(bytes[0]).toBe(0x16);
+      expect(bytes.includes("brief.rebind.invalid")).toBe(true);
+      await expect(get).rejects.toThrow();
+    } finally {
+      server.close();
+    }
   });
 });
 
