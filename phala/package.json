@@ -1,6 +1,6 @@
 {
   "name": "brainchain-worker-phala",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Run a BrainChain worker in a Phala Cloud enclave: a key that never leaves the enclave, and every task answered through Phala's confidential AI with its enclave receipt checked.",
   "license": "MIT",
   "author": "BrainChain",
@@ -37,7 +37,7 @@
   "dependencies": {
     "@phala/aci-verifier": "0.11.1",
     "@phala/dstack-sdk": "0.6.0",
-    "brainchain-worker": "0.23.0",
+    "brainchain-worker": "0.23.3",
     "viem": "2.58.8"
   }
 }
