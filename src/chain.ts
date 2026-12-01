@@ -1,5 +1,6 @@
 import { lookup } from "node:dns/promises";
-import { BlockList, isIP } from "node:net";
+import { request } from "node:https";
+import { BlockList, isIP, type LookupFunction } from "node:net";
 
 import {
   AbiDecodingDataSizeTooSmallError,
@@ -744,42 +745,60 @@ export type Resolve = (host: string) => Promise<string[]>;
 
 const resolveHost: Resolve = async (host) => (await lookup(host, { all: true, verbatim: true })).map((answer) => answer.address);
 
-async function download(uri: string, fetcher: typeof fetch, resolve: Resolve): Promise<Uint8Array> {
+/** A GET of a brief's URL, made to the addresses its name was checked at. */
+export type BriefGet = (url: URL, addresses: string[], signal: AbortSignal) => Promise<{ status: number; body: AsyncIterable<Uint8Array> | null }>;
+
+/**
+ * Connects to the addresses the check passed rather than looking the name up again, which a short-lived DNS answer
+ * could point at a private address. The request still names the host, and TLS checks its certificate against that name.
+ * Each brief gets its own connection, so none is reused from a lookup made elsewhere.
+ */
+export const pinnedGet: BriefGet = (url, addresses, signal) =>
+  new Promise((resolve, reject) => {
+    const answers = addresses.map((address) => ({ address, family: isIP(address) }));
+    const lookup: LookupFunction = (_host, options, callback) => (options.all ? callback(null, answers) : callback(null, answers[0]!.address, answers[0]!.family));
+    request(url, { agent: false, lookup, signal }, (response) => resolve({ status: response.statusCode ?? 0, body: response }))
+      .on("error", reject)
+      .end();
+  });
+
+async function download(uri: string, get: BriefGet, resolve: Resolve): Promise<Uint8Array> {
   if (!URL.canParse(uri)) throw new PermanentError("The brief's URL is not valid");
   const url = new URL(uri);
   if (!publicHost(url.hostname)) throw new PermanentError(`The brief is on ${url.hostname}, which is not a public host`);
   const addresses = await resolve(url.hostname).catch((error: unknown) => {
     throw new Error(`The brief's host ${url.hostname} did not resolve: ${reason(error)}`);
   });
-  // fetch looks the name up again; an answer that changes in between still has to match the brief's hash on chain.
   if (addresses.length === 0 || addresses.some(privateAddress)) {
     throw new PermanentError(`The brief is on ${url.hostname}, which points at a private address`);
   }
   const stop = new AbortController();
-  const response = await fetcher(url, { redirect: "error", signal: AbortSignal.any([stop.signal, AbortSignal.timeout(15_000)]) });
-  if (!response.ok) throw new Error(`The brief answered ${response.status}`);
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for await (const chunk of response.body ?? []) {
-    size += chunk.byteLength;
-    if (size > MAX_BRIEF_BYTES) {
-      stop.abort();
-      throw new PermanentError(`The brief is larger than ${MAX_BRIEF_BYTES / 1024} KB`);
+  const response = await get(url, addresses, AbortSignal.any([stop.signal, AbortSignal.timeout(15_000)]));
+  try {
+    if (response.status >= 300 && response.status < 400) throw new Error(`The brief answered ${response.status}, a redirect, which the worker does not follow`);
+    if (response.status < 200 || response.status >= 300) throw new Error(`The brief answered ${response.status}`);
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for await (const chunk of response.body ?? []) {
+      size += chunk.byteLength;
+      if (size > MAX_BRIEF_BYTES) throw new PermanentError(`The brief is larger than ${MAX_BRIEF_BYTES / 1024} KB`);
+      chunks.push(chunk);
     }
-    chunks.push(chunk);
+    return Uint8Array.from(Buffer.concat(chunks));
+  } finally {
+    stop.abort();
   }
-  return Uint8Array.from(Buffer.concat(chunks));
 }
 
 /** Reads a brief and checks it against the hash on chain. Briefs are base64 data URIs or https URLs. */
-export async function fetchBrief(uri: string, expected: Hex, fetcher: typeof fetch = fetch, resolve: Resolve = resolveHost): Promise<string> {
+export async function fetchBrief(uri: string, expected: Hex, get: BriefGet = pinnedGet, resolve: Resolve = resolveHost): Promise<string> {
   let bytes: Uint8Array;
   if (uri.startsWith("data:")) {
     const comma = uri.indexOf(",");
     if (comma < 0 || !uri.slice(0, comma).endsWith(";base64")) throw new PermanentError("The brief's data URI is not base64");
     bytes = Uint8Array.from(Buffer.from(uri.slice(comma + 1), "base64"));
   } else if (uri.startsWith("https://")) {
-    bytes = await download(uri, fetcher, resolve);
+    bytes = await download(uri, get, resolve);
   } else {
     throw new PermanentError("The brief is neither a data URI nor an https URL");
   }

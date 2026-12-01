@@ -473,7 +473,24 @@ describe("solanaKeypair", () => {
   it("refuses two sources, since the wrong wallet would pay, and says which file it could not read", () => {
     const path = file(JSON.stringify([...SIGNER.secretKey]));
     expect(() => solanaKeypair({ BRAINCHAIN_SOLANA_KEY: "x", BRAINCHAIN_SOLANA_KEY_FILE: path })).toThrow("not both");
-    expect(() => solanaKeypair({ BRAINCHAIN_SOLANA_KEY_FILE: `${path}.absent` })).toThrow(`names ${path}.absent, which could not be read (ENOENT)`);
+    expect(() => solanaKeypair({ BRAINCHAIN_SOLANA_KEY_FILE: `${path}.absent` })).toThrow("BRAINCHAIN_SOLANA_KEY_FILE names a file that could not be read (ENOENT)");
+  });
+
+  it("refuses a key put in the file variable, in any form, and never shows it", () => {
+    const base58 = bs58.encode(SIGNER.secretKey);
+    const array = JSON.stringify([...SIGNER.secretKey]);
+    for (const value of [base58, `"${base58}"`, array, `0x${"2".repeat(64)}`]) {
+      const error = (() => {
+        try {
+          solanaKeypair({ BRAINCHAIN_SOLANA_KEY_FILE: value });
+        } catch (thrown) {
+          return (thrown as Error).message;
+        }
+      })();
+      expect(error, value).toBe("BRAINCHAIN_SOLANA_KEY_FILE holds a key where a file's path belongs. Set BRAINCHAIN_SOLANA_KEY to the key instead, or put the key in a file and set BRAINCHAIN_SOLANA_KEY_FILE to its path");
+    }
+    // Cut short or mistyped, it is not recognised as a key, and the error still does not repeat it.
+    expect(() => solanaKeypair({ BRAINCHAIN_SOLANA_KEY_FILE: `${base58.slice(0, 30)} ${base58.slice(30)}` })).toThrow(/^BRAINCHAIN_SOLANA_KEY_FILE names a file that could not be read \(ENOENT\)$/);
   });
 
   it("warns about a keypair file other users can read, as for the worker's key", () => {

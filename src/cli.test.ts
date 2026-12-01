@@ -189,6 +189,25 @@ describe("help", () => {
     }
   });
 
+  it("refuses a key put in BRAINCHAIN_WORKER_KEY_FILE without printing it, before any network call", async () => {
+    const key = `0x${"3c".repeat(32)}`;
+    for (const name of ["BRAINCHAIN_WORKER_KEY", "BRAINCHAIN_NETWORK", "BRAINCHAIN_RPC_URL"]) vi.stubEnv(name, "");
+    vi.stubEnv("BRAINCHAIN_WORKER_KEY_FILE", key);
+    const fetched = vi.fn(async () => Promise.reject(new TypeError("fetch failed")));
+    vi.stubGlobal("fetch", fetched);
+    try {
+      for (const argv of [["status"], ["run", "--exec", "cat"]]) {
+        const refused = main(argv);
+        await expect(refused, argv.join(" ")).rejects.toThrow("BRAINCHAIN_WORKER_KEY_FILE holds a key where a file's path belongs");
+        await expect(refused).rejects.not.toThrow("3c3c");
+      }
+      expect(fetched).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("prints the exam's help for each of its parts, wherever --help comes, and lists every flag each part takes", async () => {
     for (const argv of [["exam", "--help"], ["exam", "help"], ["exam", "info", "--help"], ["exam", "submit", "--help"], ["exam", "status", "-h"]]) {
       expect(await printed(argv), argv.join(" ")).toBe(usage("exam"));
