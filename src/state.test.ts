@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { MAINNET, TESTNET } from "./network.js";
-import { fileStore, forgetSitting, lock, openStore, privateDir, readSittings, readWatched, saveSitting, saveWork, writeWatched, type SavedSitting } from "./state.js";
+import { fileStore, forgetSitting, lock, openStore, privateDir, readAttempts, readSittings, readWatched, saveAttempt, saveSitting, saveWork, writeWatched, type SavedAttempt, type SavedSitting } from "./state.js";
 
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
@@ -472,5 +472,62 @@ describe("openStore", () => {
     const file = join(folder, `${ADDRESS}.testnet.lock`);
     writeFileSync(file, String(process.ppid));
     expect(() => openStore(ADDRESS, TESTNET, undefined, folder)).toThrow(held(file, process.ppid));
+  });
+});
+
+describe("saveAttempt", () => {
+  const ADDRESS = "0x00000000000000000000000000000000000000C1";
+  const to = { task: "12", board: BOARD, chainId: TESTNET.chainId };
+  const attempt = (n: number, sha: string, text = `theorem t${n} : True := trivial\n`): SavedAttempt => ({
+    text,
+    hash: `0x${String(n).repeat(64).slice(0, 64)}`,
+    sha256: sha.repeat(64).slice(0, 64),
+    attempt: n,
+    receivedAt: 1_800_000_000 + n,
+    receipt: { message: `BrainChain lean attempt receipt v1\nattempt ${n}`, signature: `0x${"ab".repeat(65)}` },
+  });
+
+  it("keeps every attempt a wallet sends to a task, in their order, in a file for that task only its owner can read", () => {
+    const folder = dir();
+    expect(readAttempts(ADDRESS, TESTNET, "12", folder)).toBeUndefined();
+    const file = saveAttempt(ADDRESS, TESTNET, to, attempt(3, "c"), folder);
+    saveAttempt(ADDRESS, TESTNET, to, attempt(1, "a"), folder);
+    expect(file).toBe(join(folder, `${ADDRESS}.testnet.lean.12.json`));
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(readAttempts(ADDRESS, TESTNET, "12", folder)).toEqual({ task: "12", board: BOARD.toLowerCase(), chainId: TESTNET.chainId, attempts: [attempt(1, "a"), attempt(3, "c")] });
+    expect(readAttempts(ADDRESS, MAINNET, "12", folder)).toBeUndefined();
+    expect(readAttempts(ADDRESS, TESTNET, "13", folder)).toBeUndefined();
+  });
+
+  it("puts a proof the service gave a new place in place of the old one", () => {
+    const folder = dir();
+    saveAttempt(ADDRESS, TESTNET, to, attempt(1, "a"), folder);
+    saveAttempt(ADDRESS, TESTNET, to, attempt(4, "a"), folder);
+    expect(readAttempts(ADDRESS, TESTNET, "12", folder)!.attempts).toEqual([attempt(4, "a")]);
+  });
+
+  it("copies attempts kept for another board aside before it starts the file again", () => {
+    const folder = dir();
+    const old = MAINNET.retired![0]!.taskBoard.toLowerCase();
+    saveAttempt(ADDRESS, TESTNET, { ...to, board: old }, attempt(1, "a"), folder);
+    const warn = vi.fn();
+    const file = saveAttempt(ADDRESS, TESTNET, to, attempt(2, "b"), folder, warn);
+    expect(readAttempts(ADDRESS, TESTNET, "12", folder)!.attempts).toEqual([attempt(2, "b")]);
+    expect(JSON.parse(readFileSync(`${file}.${old}`, "utf8")).attempts).toEqual([attempt(1, "a")]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`a copy is at ${file}.${old}`));
+  });
+
+  it("moves a file that is not saved attempts aside, and says where, rather than write over it", () => {
+    const folder = dir();
+    const file = join(folder, `${ADDRESS}.testnet.lean.12.json`);
+    for (const text of ["{not json", JSON.stringify({ ...to, attempts: [{ ...attempt(1, "a"), sha256: "xyz" }] }), JSON.stringify({ ...to, task: "13", attempts: [] })]) {
+      writeFileSync(file, text);
+      const warn = vi.fn();
+      saveAttempt(ADDRESS, TESTNET, to, attempt(2, "b"), folder, warn);
+      const aside = readdirSync(folder).filter((name) => name.includes(".corrupt-"));
+      expect(aside.map((name) => readFileSync(join(folder, name), "utf8"))).toContain(text);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("could not be read as saved proof attempts, so it was moved to"));
+      expect(readAttempts(ADDRESS, TESTNET, "12", folder)!.attempts).toEqual([attempt(2, "b")]);
+    }
   });
 });

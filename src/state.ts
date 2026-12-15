@@ -227,6 +227,88 @@ export function forgetSitting(address: string, network: Network, sitting: Pick<S
   rmSync(sittingFile(address, network, sitting, dir), { force: true });
 }
 
+/** A Lean proof attempt this worker sent to an open Lean task, as the service received it. */
+export interface SavedAttempt {
+  /** The file exactly as it was sent: what the worker delivers if BrainChain hires it for this attempt. */
+  text: string;
+  /** keccak256 of the text, which the worker signed and the result is submitted with. */
+  hash: Hex;
+  /** SHA-256 of the proof as the service reads it from the text, which its receipt and verdict name. */
+  sha256: string;
+  /** Its place among the task's attempts, in the order the service received them. */
+  attempt: number;
+  /** Unix seconds. */
+  receivedAt: number;
+  receipt: { message: string; signature: Hex };
+}
+
+/** The attempts a worker sent to one task. It may have several waiting for a check, and any of them can win. */
+export interface SavedAttempts {
+  task: string;
+  /** The task board, lowercase: task ids restart with each board. */
+  board: string;
+  chainId: number;
+  attempts: SavedAttempt[];
+}
+
+const attemptsFile = (address: string, network: Network, task: string, dir: string) => join(dir, `${address}.${network.id}.lean.${task}.json`);
+
+function isAttempt(value: unknown): value is SavedAttempt {
+  if (!isObject(value) || typeof value.text !== "string" || !isHash(value.hash) || typeof value.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(value.sha256)) return false;
+  if (!isCount(value.attempt) || value.attempt === 0 || !isCount(value.receivedAt)) return false;
+  const { receipt } = value;
+  return isObject(receipt) && typeof receipt.message === "string" && typeof receipt.signature === "string" && /^0x[0-9a-fA-F]{130}$/.test(receipt.signature);
+}
+
+function isAttempts(value: unknown): value is SavedAttempts {
+  if (!isObject(value) || typeof value.task !== "string" || !/^\d+$/.test(value.task) || typeof value.board !== "string" || !isCount(value.chainId)) return false;
+  return Array.isArray(value.attempts) && value.attempts.every(isAttempt);
+}
+
+/**
+ * The attempts a wallet sent to one task on one network, or undefined when none are saved. A file that is not
+ * saved attempts is moved aside, never written over: it may hold the only copy of a proof that wins.
+ */
+export function readAttempts(address: string, network: Network, task: string, dir = stateDir(), warn: (message: string) => void = console.warn): SavedAttempts | undefined {
+  const file = attemptsFile(address, network, task, dir);
+  const text = readIfThere(file);
+  if (text === undefined) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    value = undefined;
+  }
+  if (isAttempts(value) && value.task === task) return value;
+  const stamped = `${file}.corrupt-${new Date().toISOString().replace(/[-:]/g, "")}`;
+  let aside = stamped;
+  // Never onto an earlier one: each may hold the only copy of a proof.
+  while (existsSync(aside)) aside = `${stamped}-${randomBytes(2).toString("hex")}`;
+  renameSync(file, aside);
+  warn(`${file} could not be read as saved proof attempts, so it was moved to ${aside}`);
+  return undefined;
+}
+
+/**
+ * Keeps an attempt beside the others the wallet sent to the task, in place of one with the same proof, which the
+ * service gives a new place only when it could not decide the first. Attempts kept for another board are copied
+ * aside first. Returns the file.
+ */
+export function saveAttempt(address: string, network: Network, to: Omit<SavedAttempts, "attempts">, attempt: SavedAttempt, dir = stateDir(), warn: (message: string) => void = console.warn): string {
+  const file = attemptsFile(address, network, to.task, dir);
+  const board = to.board.toLowerCase();
+  const saved = readAttempts(address, network, to.task, dir, warn);
+  const same = saved !== undefined && saved.board === board && saved.chainId === to.chainId;
+  if (saved && !same) {
+    copyFileSync(file, `${file}.${saved.board}`);
+    warn(`${file} held attempts for task ${to.task} on the task board ${saved.board}, not this one; a copy is at ${file}.${saved.board}`);
+  }
+  const kept = same ? saved.attempts.filter((a) => a.sha256 !== attempt.sha256) : [];
+  const attempts = [...kept, attempt].sort((a, b) => a.attempt - b.attempt);
+  writeAtomic(file, JSON.stringify({ task: to.task, board, chainId: to.chainId, attempts } satisfies SavedAttempts));
+  return file;
+}
+
 const empty = (board: string): State => ({ board: board.toLowerCase(), tasks: {}, done: [] });
 
 export function memoryStore(board = ""): Store {

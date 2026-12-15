@@ -39,7 +39,16 @@ const badStatus = () =>
 
 function setup(
   output: (at: (t: bigint) => void) => Promise<string>,
-  options: { format?: "prompt" | "json"; tasks?: HiredTask[]; store?: Store; stopping?: () => boolean; failed?: () => void; delivered?: (task: bigint) => void; gasHelp?: () => Promise<string> } = {},
+  options: {
+    format?: "prompt" | "json";
+    tasks?: HiredTask[];
+    store?: Store;
+    stopping?: () => boolean;
+    failed?: () => void;
+    delivered?: (task: bigint) => void;
+    gasHelp?: () => Promise<string>;
+    saved?: (task: HiredTask) => Promise<string | undefined>;
+  } = {},
 ) {
   let now = 1_000n;
   const at = (t: bigint) => void (now = t);
@@ -75,6 +84,7 @@ function setup(
     failed: options.failed,
     delivered: options.delivered,
     gasHelp: options.gasHelp,
+    saved: options.saved,
   });
   return { chain, command, log, work, at };
 }
@@ -93,6 +103,51 @@ describe("work", () => {
     expect(timeoutMs).toBe(20 * 60_000);
     expect(chain.publish).toHaveBeenCalledWith(7n, "Batches settle down");
     expect(chain.submit).toHaveBeenCalledWith(7n, keccak256(toBytes("Batches settle down")), "https://brain.example/records/7.txt", expect.any(Function));
+  });
+
+  it("delivers a saved proof attempt exactly as it was sent, without running the command", async () => {
+    const proof = "\ufeff  theorem t : True := trivial\n\n  ";
+    const saved = vi.fn(async (t: HiredTask) => (t.id === 7n ? proof : undefined));
+    const { chain, command, log, work } = setup(async () => "from the command", { tasks: [hiredTask(7n), hiredTask(8n)], saved });
+    expect(await work.round()).toEqual({ hired: 2, delivered: 2, failed: 0 });
+    expect(chain.publish.mock.calls).toEqual([
+      [7n, proof],
+      [8n, "from the command"],
+    ]);
+    expect(chain.submit).toHaveBeenCalledWith(7n, keccak256(toBytes(proof)), "https://brain.example/records/7.txt", expect.any(Function));
+    expect(command.run).toHaveBeenCalledOnce();
+    expect(command.run.mock.calls[0]![1]).toEqual({ BRAINCHAIN_TASK_ID: "8" });
+    expect(log).toHaveBeenCalledWith(`task 7: delivering the saved proof attempt (${toBytes(proof).byteLength} bytes), exactly as it was sent; the command does not run`);
+  });
+
+  it("delivers a saved proof attempt inside the margin a command needs, and keeps it across a failed upload", async () => {
+    const { chain, command, work, at } = setup(async () => "unused", { tasks: [hiredTask(7n, 1_100n)], saved: async () => "theorem t : True := trivial" });
+    chain.publish.mockRejectedValueOnce(new Error("Uploading the result failed (503)"));
+    expect((await work.round()).failed).toBe(1);
+    at(1_061n);
+    expect((await work.round()).delivered).toBe(1);
+    expect(command.run).not.toHaveBeenCalled();
+    expect(chain.publish).toHaveBeenLastCalledWith(7n, "theorem t : True := trivial");
+  });
+
+  it("refuses a saved proof attempt that holds the key or is too large, and never runs the command for it", async () => {
+    for (const proof of [`theorem t : True := trivial -- ${KEY}`, "a".repeat(MAX_RESULT_BYTES + 1)]) {
+      const { chain, command, log, work } = setup(async () => "unused", { saved: async () => proof });
+      expect(await work.round()).toEqual({ hired: 1, delivered: 0, failed: 1 });
+      expect(command.run).not.toHaveBeenCalled();
+      expect(chain.publish).not.toHaveBeenCalled();
+      expect(lastLog(log)).toContain("no retry can fix that");
+    }
+  });
+
+  it("retries a task whose saved proof attempt could not be chosen yet", async () => {
+    const saved = vi.fn<(t: HiredTask) => Promise<string | undefined>>().mockRejectedValueOnce(new Error("The service's list of attempts could not be read")).mockResolvedValue("theorem t : True := trivial");
+    const { command, log, work, at } = setup(async () => "unused", { saved });
+    expect((await work.round()).failed).toBe(1);
+    expect(lastLog(log)).toContain("retrying in 60 seconds");
+    at(1_060n);
+    expect((await work.round()).delivered).toBe(1);
+    expect(command.run).not.toHaveBeenCalled();
   });
 
   it("tells run each task it delivers, so the worker can mint its Proof once it is paid", async () => {

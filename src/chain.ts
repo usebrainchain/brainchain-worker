@@ -28,7 +28,7 @@ import {
   type PublicClient,
 } from "viem";
 
-import { erc20Errors, taskBoardAbi, transferErrors, workerStakingAbi } from "./abi.js";
+import { decisionLogAbi, erc20Errors, taskBoardAbi, transferErrors, workerStakingAbi } from "./abi.js";
 import { cli } from "./invoked.js";
 import { chainOf, parentChainOf, rpcTransport, type Network } from "./network.js";
 import { memoryStore, type Store } from "./state.js";
@@ -577,6 +577,11 @@ export function createChain(network: Network, account: PrivateKeyAccount, store:
     minStake: () => client.readContract({ address: staking, abi: workerStakingAbi, functionName: "minStake" }),
     held: () => client.readContract({ address: staking, abi: workerStakingAbi, functionName: "held", args: [account.address] }),
     allowed: () => client.readContract({ ...board, functionName: "workerAllowed", args: [account.address] }),
+    /** A task as the board holds it; a task that was never posted reads as all zeros. */
+    task: (task: bigint) => client.readContract({ ...board, functionName: "get", args: [task] }),
+    briefURI: async (task: bigint) => briefURI(task, await client.getBlockNumber()),
+    /** The key DecisionLog names as BrainChain's brain, which signs the service's receipts. */
+    brain: () => client.readContract({ address: network.contracts.log, abi: decisionLogAbi, functionName: "brain" }),
     bond: () => client.readContract({ address: bonds, abi: bondsAbi, functionName: "bond" }),
     /** Seconds between BrainChain allowing a worker and the worker being hireable. */
     timelock: () => client.readContract({ address: executor, abi: executorAbi, functionName: "timelock" }),

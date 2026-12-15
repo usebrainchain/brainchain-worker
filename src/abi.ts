@@ -588,3 +588,20 @@ export const workerStakingAbi = [
   ...erc20Errors,
   ...transferErrors,
 ] as const;
+
+/** DecisionLog's brain view: the key that signs BrainChain's decisions, and the service's receipts for Lean attempts. */
+export const decisionLogAbi = [
+  {
+    "type": "function",
+    "name": "brain",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "view"
+  }
+] as const;
