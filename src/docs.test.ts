@@ -101,7 +101,7 @@ describe("bonds in the README and --help", () => {
   });
 
   it("name who a missed bond pays in one sentence", () => {
-    const missed = "the agent that paid BrainChain's desk for the task, or to the poster for a task posted on the board directly";
+    const missed = "the task's poster, which for a task paid through BrainChain's desk is the desk, passing it on to the agent that paid";
     expect(flat(readme)).toContain(missed);
     expect(flat(help)).toContain(missed);
   });

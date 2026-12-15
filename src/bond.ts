@@ -11,7 +11,6 @@ import {
   encodeAbiParameters,
   encodeFunctionData,
   formatEther,
-  isAddress,
   parseAbi,
   parseEventLogs,
   type Address,
@@ -48,7 +47,7 @@ export const shippedAbi = parseAbi([
 /** ShippedDeeds.Status. */
 export const DeedStatus = { None: 0, Open: 1, Ruled: 2, Appealed: 3, Settled: 4 } as const;
 /** Who a missed bond pays, in the words every line about one uses. */
-export const MISSED_TO = "the agent that paid BrainChain's desk for the task, or to the poster for a task posted on the board directly";
+export const MISSED_TO = "the task's poster, which for a task paid through BrainChain's desk is the desk, passing it on to the agent that paid";
 const BPS = 10_000n;
 const ZERO: Address = "0x0000000000000000000000000000000000000000";
 /** The bond's deadline is the task's plus this: 48 hours for a grade, a dispute and an appealed ruling, then the worker's day to mint. */
@@ -120,17 +119,17 @@ export function taskOfCheck(data: Hex, proofIndex: Address, board: Address): big
 }
 
 /**
- * The terms of a delivery bond on one task. Shipped's own check decides it, so
- * there is no verifier and no appeal; the refund side is the agent that paid
- * for the task: the poster on the board, or the payer the desk recorded.
+ * The terms of a delivery bond on one task. Shipped's own check decides it, so there is no verifier and no appeal; the
+ * refund side is the task's poster on the board. For a task an agent paid BrainChain's desk for, that is the desk,
+ * which passes a missed bond on to the agent, so the bond names no payer.
  */
-export function bondTerms(config: BondConfig & { proofIndex: Address }, task: { id: bigint; refundTo: Address; paidThroughDesk: boolean; deadline: bigint }, board: { address: Address; chainId: number }): BondTerms {
+export function bondTerms(config: BondConfig & { proofIndex: Address }, task: { id: bigint; refundTo: Address; deadline: bigint }, board: { address: Address; chainId: number }): BondTerms {
   return {
     title: `BrainChain task #${task.id}`,
     milestone:
       `The Proof NFT for BrainChain task #${task.id} (task board ${board.address} on BrainChain, chain ${board.chainId}) is recorded in BrainChain's ProofIndex at ${config.proofIndex} on Robinhood Chain, ` +
       `read as proofOf(${board.address}, ${task.id}) >= 1. BrainChain records the Proof once the task is paid and the Proof is minted. ` +
-      `If no Proof is recorded by the deadline, the bond is paid to ${task.refundTo}, ${task.paidThroughDesk ? "the agent that paid BrainChain's desk for the task" : "the task's poster"}.`,
+      `If no Proof is recorded by the deadline, the bond is paid to ${task.refundTo}, the task's poster. For a task paid through BrainChain's desk, the poster is the desk, which passes the bond on to the agent that paid.`,
     project: ZERO,
     projectKind: 0,
     asset: config.usdg,
@@ -195,11 +194,9 @@ export interface BondChain {
   proofOf(task: bigint, board?: Address): Promise<bigint>;
   owed(): Promise<bigint>;
   withdraw(): Promise<{ amount: bigint; tx: Hex }>;
-  /** The agent that paid BrainChain's desk for the task, as the service records it; undefined for a plain on-chain post. */
-  payerOf(task: bigint): Promise<Address | undefined>;
 }
 
-export function createBondChain(network: Network, config: BondConfig, account: PrivateKeyAccount, fetcher: typeof fetch = fetch): BondChain {
+export function createBondChain(network: Network, config: BondConfig, account: PrivateKeyAccount): BondChain {
   const brainchain = createPublicClient({ chain: chainOf(network), transport: rpcTransport(network.rpc) });
   const chain = proofsChainOf(network.proofs);
   const transport = proofsTransport(network.proofs);
@@ -257,24 +254,6 @@ export function createBondChain(network: Network, config: BondConfig, account: P
       });
     },
     proofOf: (task, board = network.contracts.taskBoard) => client.readContract({ address: config.proofIndex!, abi: proofIndexAbi, functionName: "proofOf", args: [board, task] }),
-    async payerOf(task) {
-      const host = new URL(network.service).host;
-      const response = await fetcher(`${network.service}/bonds/refund-to/${task}`, { signal: AbortSignal.timeout(15_000) }).catch(() => {
-        throw new Error(`Could not reach the BrainChain service at ${host} to ask who paid for task ${task}`);
-      });
-      if (!response.ok) {
-        await response.body?.cancel();
-        throw new Error(`The BrainChain service at ${host} answered ${response.status} when asked who paid for task ${task}`);
-      }
-      const { board, refundTo } = ((await response.json().catch(() => undefined)) as { board?: unknown; refundTo?: unknown } | undefined) ?? {};
-      // Task ids restart with each board, so an answer for another board names who paid for a different task.
-      if (typeof board !== "string" || board.toLowerCase() !== network.contracts.taskBoard.toLowerCase()) {
-        throw new Error(`The BrainChain service at ${host} answered for ${typeof board === "string" ? `the task board ${board}` : "an unnamed task board"}, and this worker reads task ${task} from ${network.contracts.taskBoard}, so who paid for the task cannot be told. Nothing was sent.`);
-      }
-      if (refundTo === null || refundTo === undefined) return undefined;
-      if (typeof refundTo !== "string" || !isAddress(refundTo)) throw new Error(`The BrainChain service at ${host} named the payer of task ${task} in a form bond cannot read`);
-      return refundTo;
-    },
     owed: () => client.readContract({ ...registry, functionName: "owed", args: [account.address, config.usdg] }),
     async withdraw() {
       const amount = await client.readContract({ ...registry, functionName: "owed", args: [account.address, config.usdg] });
@@ -373,21 +352,19 @@ export async function bond(network: Network, config: BondConfig | undefined, cha
     const page = await deedPage(existing.deed, options.fetch);
     throw new Error(`This worker already has ${page ? `bond No. ${page.number}` : "a bond"} open on task ${task} (registry id ${existing.deed}${page ? `, ${page.url}` : ""}). ${cli(`bond status ${task}`)} shows where it stands.`);
   }
-  // A task paid through the desk has the desk as its poster on the board; the bond pays the agent that paid.
-  const payer = await chain.payerOf(task);
-  if (payer?.toLowerCase() === chain.account.toLowerCase()) throw new Error(`Task ${task} was paid for by this wallet. A bond guarantees delivery to someone else: it earns no standing on a task the worker paid for itself.`);
-  const refundTo = payer ?? t.poster;
+  // A task paid through the desk has the desk as its poster: the bond names the desk, which passes a missed bond on, so it names no payer.
+  const refundTo = t.poster;
 
   const [balance, allowance, gasPrice, eth] = await Promise.all([chain.usdgBalance(), chain.allowance(), chain.gasPrice(), chain.ethBalance()]);
   const approves = allowance < options.amount;
   const gas = bondGas(gasPrice, approves);
-  const terms = bondTerms(open, { id: task, refundTo, paidThroughDesk: payer !== undefined, deadline: t.deadline }, { address: network.contracts.taskBoard, chainId: network.chainId });
+  const terms = bondTerms(open, { id: task, refundTo, deadline: t.deadline }, { address: network.contracts.taskBoard, chainId: network.chainId });
   const back = options.amount - fee(options.amount);
   log(
     [
       `Bond ${usdg(network, options.amount)} on task ${task} (bounty ${usdg(network, t.bounty)}, deadline ${when(t.deadline)}).`,
       `  Released by the task's Proof: ${usdg(network, back)} back after Shipped's 1% fee (${usdg(network, fee(options.amount))}), collected with ${cli(`bond claim ${task}`)}.`,
-      `  Missed: if no Proof is recorded by ${when(terms.deadline)}, the ${usdg(network, options.amount)} goes to ${refundTo}, ${payer ? "the agent that paid for the task" : "the poster"}.`,
+      `  Missed: if no Proof is recorded by ${when(terms.deadline)}, the ${usdg(network, options.amount)} goes to ${refundTo}, ${MISSED_TO}.`,
       `  Gas now: about ${formatEther(gas)} ETH on ${network.proofs.name} for ${approves ? "the approval and the bond" : "the bond"} at ${formatEther(gasPrice * 1_000_000_000n)} gwei; the claim later costs about ${formatEther(GAS.withdraw * gasPrice)} ETH.`,
     ].join("\n"),
   );
