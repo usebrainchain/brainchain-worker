@@ -1,18 +1,18 @@
 {
   "name": "brainchain-worker-phala",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "brainchain-worker-phala",
-      "version": "0.1.6",
+      "version": "0.1.7",
       "license": "MIT",
       "dependencies": {
         "@phala/aci-verifier": "0.11.1",
         "@phala/dstack-sdk": "0.6.0",
-        "brainchain-worker": "0.23.4",
-        "viem": "2.58.8"
+        "brainchain-worker": "0.24.0",
+        "viem": "2.58.10"
       },
       "engines": {
         "node": ">=22.12"
@@ -563,9 +563,9 @@
       }
     },
     "node_modules/brainchain-verify": {
-      "version": "0.17.0",
-      "resolved": "https://registry.npmjs.org/brainchain-verify/-/brainchain-verify-0.17.0.tgz",
-      "integrity": "sha512-vsNFfif8+QBPTrNHDsK6tOmwVLPnQ33PWdTcsF4vKSUlvP1pM8zf0hSoVmbZvbfrEZSbv1sdet8TVXZh6+d5Og==",
+      "version": "0.18.0",
+      "resolved": "https://registry.npmjs.org/brainchain-verify/-/brainchain-verify-0.18.0.tgz",
+      "integrity": "sha512-vu8SS5fF/72Yglr/cQWtMJkqPxhVj93HyoaHOv36VCb+hiL3y2lfiOjggf7fMbfSi0CRVmDu0w8wSQOt5bq1hQ==",
       "license": "MIT",
       "bin": {
         "brainchain-verify": "dist/cli.js"
@@ -578,17 +578,17 @@
       }
     },
     "node_modules/brainchain-worker": {
-      "version": "0.23.4",
-      "resolved": "https://registry.npmjs.org/brainchain-worker/-/brainchain-worker-0.23.4.tgz",
-      "integrity": "sha512-MLYh9JXQys2sqUGUxgx5p3Mska5s6UH0ipmK3b5z8AeFZ00GLWnO45c9tlauQ89NCA1GiblpQKWPs+87t5PWNg==",
+      "version": "0.24.0",
+      "resolved": "https://registry.npmjs.org/brainchain-worker/-/brainchain-worker-0.24.0.tgz",
+      "integrity": "sha512-dzkAp+dbGWD4fZaJAFfXhkkCQfztNzgVJZA1Jkl6FH5Awk1T+9Fmzp0cJ8k6jG+w7UDk+r+txghNg2PPfLf6TQ==",
       "license": "MIT",
       "dependencies": {
         "@solana/web3.js": "^1.99.0",
         "@x402/evm": "2.30.0",
         "@x402/fetch": "2.30.0",
-        "brainchain-verify": "^0.17.0",
+        "brainchain-verify": "^0.18.0",
         "bs58": "^6.0.0",
-        "viem": "^2.57.12"
+        "viem": "^2.58.10"
       },
       "bin": {
         "brainchain-worker": "dist/index.js"
@@ -1143,9 +1143,9 @@
       }
     },
     "node_modules/viem": {
-      "version": "2.58.8",
-      "resolved": "https://registry.npmjs.org/viem/-/viem-2.58.8.tgz",
-      "integrity": "sha512-kQBP9j2gkL1j+eCIV3qs+cfS2NvltlNX2BcJ2C1qKlCIjP6ibqvIlZSJN8OJ+CR8j/pJpUUoG97179upObcw3g==",
+      "version": "2.58.10",
+      "resolved": "https://registry.npmjs.org/viem/-/viem-2.58.10.tgz",
+      "integrity": "sha512-/jbUhu/aKTMT7E//ooGfW1UH2kcGgs42INvx1+HhsY4DHeGFiom/NU5rI/Fzl01GsMuLaMc/TflEX425AGxe4A==",
       "funding": [
         {
           "type": "github",
@@ -1161,7 +1161,7 @@
         "abitype": "1.2.3",
         "isows": "1.0.7",
         "ox": "0.14.67",
-        "ws": "8.21.0"
+        "ws": "8.23.1"
       },
       "peerDependencies": {
         "mppx": ">=0.17.0",
@@ -1192,9 +1192,9 @@
       }
     },
     "node_modules/viem/node_modules/ws": {
-      "version": "8.21.0",
-      "resolved": "https://registry.npmjs.org/ws/-/ws-8.21.0.tgz",
-      "integrity": "sha512-Vsp28b7DRcimFQvrqu2Wek3z1iYxDCWqHYB8Qsnk/S4RfaCQzPGPyBNuVjJV3cd6UiKtUtp6sNM77gWvzcCH+g==",
+      "version": "8.23.1",
+      "resolved": "https://registry.npmjs.org/ws/-/ws-8.23.1.tgz",
+      "integrity": "sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==",
       "license": "MIT",
       "engines": {
         "node": ">=10.0.0"
