@@ -64,7 +64,7 @@ describe("bondArgs", () => {
 });
 
 describe("help", () => {
-  const COMMANDS = ["new-key", "join", "run", "status", "price", "mint", "claim", "bond", "bridge", "buy-stake", "propose", "proposal", "watch", "credit", "exam", "licence", "papers", "dispute", "appeal", "leave", "withdraw"];
+  const COMMANDS = ["new-key", "join", "run", "submit-proof", "status", "price", "mint", "claim", "bond", "bridge", "buy-stake", "propose", "proposal", "watch", "credit", "exam", "licence", "papers", "dispute", "appeal", "leave", "withdraw"];
 
   async function printed(argv: string[]): Promise<string> {
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
@@ -149,6 +149,12 @@ describe("help", () => {
         [["exam", "sit", "26172"], 'Unexpected "26172"; use --agent-id 26172'],
         [["exam", "status", "26172"], `Unexpected "26172" (see ${CLI} --help)`],
         [["licence", "--agent-id", "00"], "--agent-id takes no leading zeros: use 0"],
+        [["submit-proof"], `Usage: ${CLI} submit-proof <task> --file <path>, such as submit-proof 12 --file Proof.lean`],
+        [["submit-proof", "012", "--file", "Proof.lean"], `Usage: ${CLI} submit-proof <task>`],
+        [["submit-proof", "12"], "submit-proof needs --file: the Lean file to send, which is sent exactly as it is"],
+        [["submit-proof", "12", "--file", "Proof.lean", "--wait", "--dry"], "--dry sends nothing, so there is no attempt to --wait for"],
+        [["submit-proof", "12", "13", "--file", "Proof.lean"], `Unexpected "13" (see ${CLI} --help)`],
+        [["submit-proof", "12", "--file", "no-such-proof.lean"], "--file names no-such-proof.lean, which could not be read (ENOENT)"],
       ];
       for (const [argv, said] of refusals) await expect(main(argv), argv.join(" ")).rejects.toThrow(said);
       await expect(main(["run", "--exec", "cat"])).rejects.toThrow("Set BRAINCHAIN_WORKER_KEY");

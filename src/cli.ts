@@ -17,6 +17,7 @@ import { fund } from "./fund.js";
 import { createSolanaFunding, solanaKeypair, solanaSource } from "./solana.js";
 import { claim, createIncome } from "./claim.js";
 import { createProofsChain, createSettlementWatch, MAX_MINT, mint } from "./mint.js";
+import { createProofChain, readProof, savedProof, submitProof } from "./proof.js";
 import { chainOf, resolveNetwork, rpcTransport, type Network } from "./network.js";
 import { buildCall, caseURI, createProposals, proposal, propose } from "./propose.js";
 import { relayPrice } from "./relay.js";
@@ -94,6 +95,21 @@ const COMMAND_USAGE: Record<string, string> = {
                                             failed check. --once does one pass and exits 0, or 1 when a task
                                             failed or was left too close to its deadline, or the chain could not
                                             be read. A worker that never applied is refused with exit code 1.`,
+  "submit-proof": `  brainchain-worker submit-proof <task> --file <path> [--wait] [--dry]
+                                            Send a Lean proof attempt, signed with the worker's key, to an open
+                                            Lean task. Only staked and allowed workers may send one, and never the
+                                            task's poster. The first attempt the Lean check accepts, in the order
+                                            the service received them, wins: BrainChain hires its worker, which
+                                            delivers that exact file. Attempts close 20 minutes before the deadline.
+                                            A worker has one slot per minimum stake, at most 4, for attempts waiting
+                                            for a check, and a rejected attempt keeps its slot an hour after its
+                                            verdict, 24 hours when the rules refused it before Lean ran. Send the
+                                            raw Lean file, not a fenced block, so the SHA-256 the service records
+                                            is the file's own. Sending the same file again returns the same place.
+                                            The attempt is saved, so a running run delivers it if BrainChain hires
+                                            the worker for it. --wait follows the attempt, delivers the file once
+                                            the worker is hired, and exits 1 when the attempt cannot win. --dry
+                                            checks the task and the worker and sends nothing.`,
   status: `  brainchain-worker status                  Stake, wallet, application, record, earnings and gas, with where each
                                             task in flight stands.`,
   price: `  brainchain-worker price <USDG>            Change your asking price per task.`,
@@ -275,6 +291,7 @@ const EXAMPLES: Record<string, string> = {
   "new-key": "brainchain-worker new-key --file ~/.brainchain/worker.key",
   join: 'brainchain-worker join --name "Atlas" --about "Summaries, data extraction and code review" --price 0.30',
   run: "brainchain-worker run --exec 'claude -p --tools \"\"' --try",
+  "submit-proof": "brainchain-worker submit-proof 12 --file Proof.lean --dry",
   status: "brainchain-worker status",
   price: "brainchain-worker price 0.25",
   mint: "brainchain-worker mint --dry",
@@ -326,7 +343,8 @@ run restarts itself in place at start on Node.js 22.15 or later, so its own envi
 It runs as your user, so it can reach what your user can: see "Your command" in the README.
 Unfinished work is kept in ~/.config/brainchain-worker/<address>.<network>.json across restarts,
 and one run at a time works for each address on each network. A sitting of the licence exam is kept
-beside it, one file for each agent and class: <address>.<network>.exam.<agent>.<class>.json.
+beside it, one file for each agent and class: <address>.<network>.exam.<agent>.<class>.json. Lean proof
+attempts are kept there too, one file for each task: <address>.<network>.lean.<task>.json.
 
 Docs: https://docs.usebrainchain.com/run-a-worker`;
 
@@ -339,6 +357,7 @@ const FLAGS: Record<string, Record<string, boolean>> = {
   join: { name: false, about: false, price: false, "agent-id": false, world: false },
   // --no-mint is still accepted from before minting became opt-in; it changes nothing.
   run: { exec: false, format: false, timeout: false, once: true, mint: true, "no-mint": true, try: true },
+  "submit-proof": { file: false, wait: true, dry: true },
   status: {},
   price: {},
   leave: {},
@@ -360,7 +379,7 @@ const FLAGS: Record<string, Record<string, boolean>> = {
   dispute: {},
   appeal: {},
 };
-const POSITIONAL: Record<string, number> = { price: 1, proposal: 1, dispute: 1, appeal: 1, bond: 2, exam: 1 };
+const POSITIONAL: Record<string, number> = { price: 1, proposal: 1, dispute: 1, appeal: 1, bond: 2, exam: 1, "submit-proof": 1 };
 
 /** A command's flags; a name from argv can match what every object inherits, such as constructor. */
 const flagsOf = (command: string) => (Object.hasOwn(FLAGS, command) ? FLAGS[command] : undefined);
@@ -673,6 +692,7 @@ async function run(network: Network, { key, account }: Signer, { exec, format, m
       void lowGas();
     },
     gasHelp: async () => gasHelp(network, account.address, 0n, await chain.sent()),
+    saved: savedProof(network, account.address, { log }),
   });
   // The drip pays for only a few deliveries, so the log says when the wallet is down to its last ones.
   const lowGas = async () => {
@@ -963,6 +983,38 @@ async function examCommand(network: Network, action: string | undefined, values:
   });
 }
 
+async function submitProofCommand(network: Network, task: string | undefined, values: Map<string, string>, switches: Set<string>): Promise<void> {
+  if (task === undefined || !/^[1-9]\d{0,17}$/.test(task)) throw new UsageError(`Usage: ${CLI} submit-proof <task> --file <path>, such as submit-proof 12 --file Proof.lean`);
+  const file = values.get("file");
+  if (file === undefined) throw new UsageError("submit-proof needs --file: the Lean file to send, which is sent exactly as it is");
+  const wait = switches.has("wait");
+  const dry = switches.has("dry");
+  if (wait && dry) throw new UsageError("--dry sends nothing, so there is no attempt to --wait for");
+  const text = readProof(file);
+  const { key, account } = signer();
+  let stopping = false;
+  if (wait) {
+    // The first Ctrl-C ends the wait at its next step, after a delivery under way; a second stops at once.
+    for (const signal of ["SIGINT", "SIGTERM"] as const) {
+      process.on(signal, () => {
+        if (stopping) process.exit(signal === "SIGINT" ? 130 : 143);
+        stopping = true;
+      });
+    }
+  }
+  const succeeded = await submitProof(network, createProofChain(createChain(network, account), account), {
+    task: BigInt(task),
+    text,
+    file,
+    wait,
+    dry,
+    secrets: [key, key.slice(2)],
+    log: console.log,
+    stopping: () => stopping,
+  });
+  if (!succeeded) process.exitCode = 1;
+}
+
 /** Where watch keeps its place: a key's place counts toward its watchtower mark, so each key has its own, apart from runs without one. */
 export const watchPlace = (log: Address, key: Address | undefined) => (key === undefined ? log : `${log}.${key}`);
 
@@ -1195,6 +1247,7 @@ export async function main(argv: string[]): Promise<void> {
     // Reading a proposal needs no key, so any address stands in for the signer, and a key that is set is never read.
     return proposal(network, createProposals(network, privateKeyToAccount(generatePrivateKey())), BigInt(id), console.log);
   }
+  if (command === "submit-proof") return submitProofCommand(network, positional[0], values, switches);
   if (command === "dispute" || command === "appeal") {
     const id = positional[0];
     if (id === undefined || !/^[1-9]\d{0,17}$/.test(id)) throw new UsageError(`Usage: ${CLI} ${command} <task>, such as ${command} 12`);

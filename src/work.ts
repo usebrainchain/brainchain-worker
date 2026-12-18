@@ -582,6 +582,8 @@ export function createWork(options: {
   /** Where the wallet gets ETH for gas, said when it has none. */
   gasHelp?: () => Promise<string>;
   fetchBrief?: typeof fetchBrief;
+  /** The exact text to deliver for a task instead of running the command, as for a Lean proof attempt BrainChain hired the worker for. */
+  saved?: (task: HiredTask) => Promise<string | undefined>;
 }) {
   const { chain, command } = options;
   const read = options.fetchBrief ?? fetchBrief;
@@ -661,6 +663,19 @@ export function createWork(options: {
             }
             delete attempt.tx;
             store.save();
+          }
+          if (attempt.result === undefined) {
+            const text = await options.saved?.(task);
+            if (text !== undefined) {
+              // Delivered exactly as it was sent: the grade checks this file, and only these bytes were attempted.
+              if (holdsSecret(text, secrets)) throw new PermanentError("The saved proof attempt contains the worker's private key, so it was not uploaded");
+              const bytes = toBytes(text).byteLength;
+              if (bytes > MAX_RESULT_BYTES) throw new PermanentError(`The saved proof attempt is ${bytes} bytes; at most ${MAX_RESULT_BYTES} are accepted`);
+              log(`task ${task.id}: delivering the saved proof attempt (${bytes} bytes), exactly as it was sent; the command does not run`);
+              attempt.result = text;
+              state.tasks[key] = attempt;
+              store.save();
+            }
           }
           if (attempt.result === undefined && now + MARGIN_SEC >= task.deadline) {
             finish(key);

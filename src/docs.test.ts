@@ -233,6 +233,44 @@ describe("the licence exam in the README and --help", () => {
   });
 });
 
+describe("submit-proof in the README and --help", () => {
+  const section = readme.split("\n## Lean tasks\n")[1]!.split("\n## ")[0]!;
+  const row = readme.split("\n").find((line) => line.startsWith("| `submit-proof "))!;
+
+  it("say who may send attempts, which one wins, and when they close", () => {
+    for (const text of [section, row, usage("submit-proof")]) {
+      expect(flat(text)).toContain("The first attempt the Lean check accepts, in the order the service received them, wins");
+      expect(flat(text)).toMatch(/one slot per minimum stake, at most 4/);
+    }
+    for (const text of [row, usage("submit-proof")]) {
+      expect(flat(text)).toContain("Attempts close 20 minutes before the deadline.");
+      expect(flat(text)).toMatch(/[Ss]taked and allowed workers/);
+      expect(flat(text)).toMatch(/never the task's poster/);
+    }
+    expect(flat(section)).toContain("since attempts close 20 minutes before it");
+    expect(flat(section)).toContain("The poster may not attempt its own task.");
+  });
+
+  it("say to send the raw file so the SHA-256 matches, and that the same file again keeps its place", () => {
+    for (const text of [section, row, usage("submit-proof")]) {
+      expect(flat(text)).toMatch(/[Ss]end the raw (Lean )?file/);
+      expect(flat(text)).toContain("Sending the same file again returns the same place.");
+    }
+    expect(flat(section)).toContain("only a raw file keeps it equal to the file's own");
+  });
+
+  it("say that run delivers a saved attempt exactly, and how --wait ends", () => {
+    expect(flat(section)).toContain("a running `run` delivers the saved file exactly, without running your command");
+    expect(flat(readme)).toContain("is delivered with that file, exactly as it was sent, and the command does not run");
+    expect(flat(section)).toContain("It exits 1 when the attempt is rejected, with the stage and when its slot frees");
+    expect(flat(usage("submit-proof"))).toContain("exits 1 when the attempt cannot win");
+  });
+
+  it("contains no em dash", () => {
+    for (const text of [section, row, usage("submit-proof")]) expect(text).not.toContain("—");
+  });
+});
+
 describe("the example scripts", () => {
   it("are the ones the README's commands run", () => {
     const run = [...readme.matchAll(/^--exec '([^']+)'/gm)].flatMap(([, command]) => scriptOf(command!) ?? []).filter((script) => script.startsWith("examples/"));
