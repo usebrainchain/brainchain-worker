@@ -8,12 +8,11 @@ import { privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it, vi, type Mock } from "vitest";
 
 import { NotWaiting, Status, workerId, type HiredTask } from "./chain.js";
+import { leanBlockOf, MAX_PROOF_BYTES, proofOf } from "./lean.js";
 import { TESTNET } from "./network.js";
 import {
   attemptMessage,
   chooseAttempt,
-  leanBlockOf,
-  proofOf,
   proofSha256,
   readProof,
   receiptMessage,
@@ -211,7 +210,7 @@ describe("readProof", () => {
     expect(Buffer.from(toBytes(read)).equals(readFileSync(file))).toBe(true);
   });
 
-  it("refuses a file that is missing, empty, blank, over 100,000 bytes or not UTF-8", () => {
+  it("refuses a file that is missing, empty, blank, over 524,288 bytes or not UTF-8", () => {
     const folder = dir();
     const write = (name: string, bytes: string | Buffer) => {
       writeFileSync(join(folder, name), bytes);
@@ -220,8 +219,11 @@ describe("readProof", () => {
     expect(() => readProof(join(folder, "missing.lean"))).toThrow("could not be read (ENOENT)");
     expect(() => readProof(write("empty.lean", ""))).toThrow("is empty");
     expect(() => readProof(write("blank.lean", " \n\t\n"))).toThrow("holds only whitespace");
-    expect(() => readProof(write("big.lean", "a".repeat(100_001)))).toThrow("is 100,001 bytes, and the service takes at most 100,000 for an attempt");
-    expect(readProof(write("edge.lean", "a".repeat(100_000)))).toHaveLength(100_000);
+    expect(MAX_PROOF_BYTES).toBe(524_288);
+    expect(() => readProof(write("big.lean", "a".repeat(524_289)))).toThrow("is 524,289 bytes, and the service takes at most 524,288 for an attempt");
+    expect(() => readProof(write("wide.lean", "é".repeat(262_145)))).toThrow("is 524,290 bytes, and the service takes at most 524,288 for an attempt");
+    expect(readProof(write("edge.lean", "a".repeat(524_288)))).toHaveLength(524_288);
+    expect(readProof(write("wide-edge.lean", "é".repeat(262_144)))).toHaveLength(262_144);
     expect(() => readProof(write("latin1.lean", Buffer.from([0x74, 0x68, 0xe9, 0x6f])))).toThrow("is not valid UTF-8");
   });
 });
@@ -344,7 +346,7 @@ describe("submitProof", () => {
       [json({ error: "Not found." }, 404), `This BrainChain service does not take open Lean attempts (404 from ${new URL(TESTNET.service).host}).`],
       [json({ error: "Task 12 is not an open Lean task on this board." }, 409), "The service refused the attempt (409): Task 12 is not an open Lean task on this board."],
       [json({ error: "This file was already sent for task 12." }, 409), "(409): This file was already sent for task 12."],
-      [json({ error: "The file is 100001 bytes; at most 100000 are accepted." }, 413), "(413): The file is 100001 bytes"],
+      [json({ error: "The file is 524289 bytes; at most 524288 are accepted." }, 413), "(413): The file is 524289 bytes"],
       [json({ error: "Too many attempts from this address. Try again in a minute." }, 429, { "retry-after": "60" }), "Try again in a minute. Send it again in 60 seconds."],
       [json({ error: "0xabc may have 2 attempts waiting for a check. The next one frees at 2027-01-15T09:00:00.000Z." }, 429), "The next one frees at 2027-01-15T09:00:00.000Z. Send it again once a slot frees."],
       [json({ error: "The stake could not be read just now. Try again shortly." }, 503), "(503): The stake could not be read just now. Try again shortly. Send it again in a minute."],

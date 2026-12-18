@@ -10,9 +10,33 @@ import { taskBoardAbi } from "./abi.js";
 import { PermanentError, submitFailure, type HiredTask, type WorkerChain } from "./chain.js";
 import { TESTNET } from "./network.js";
 import { gasHelp } from "./standing.js";
+import { MAX_PROOF_BYTES } from "./lean.js";
 import { processGroup, startTime } from "./proc.js";
 import { fileStore, memoryStore, type Store } from "./state.js";
-import { childEnv, createWork, execProblems, execRisks, holdsSecret, loggedTitle, MAX_RESULT_BYTES, npxUnderSupervisor, printable, rehearse, SAMPLE_BRIEF, scriptOf, shellCommand, stopLeftover, stopper, taskPrompt, type Command, firstProgram, programFound, watchStarter } from "./work.js";
+import {
+  childEnv,
+  createWork,
+  execProblems,
+  execRisks,
+  holdsSecret,
+  loggedTitle,
+  MAX_LEAN_RESULT_BYTES,
+  MAX_RESULT_BYTES,
+  npxUnderSupervisor,
+  printable,
+  rehearse,
+  SAMPLE_BRIEF,
+  scriptOf,
+  shellCommand,
+  stopLeftover,
+  stopper,
+  taskPrompt,
+  tooLarge,
+  type Command,
+  firstProgram,
+  programFound,
+  watchStarter,
+} from "./work.js";
 
 vi.mock("./proc.js", async (original) => {
   const proc = await original<typeof import("./proc.js")>();
@@ -21,7 +45,15 @@ vi.mock("./proc.js", async (original) => {
 
 const brief = JSON.stringify({ title: "Haiku", brief: "Write a haiku about rollups", levels: ["Great", "Fine", "Poor"], passIndex: 1 });
 const dataURI = (text: string) => `data:application/json;base64,${Buffer.from(text).toString("base64")}`;
-const hiredTask = (id: bigint, deadline = 10_000n): HiredTask => ({ id, deadline, briefURI: dataURI(brief), briefHash: keccak256(toBytes(brief)) });
+const hiredTask = (id: bigint, deadline = 10_000n, text = brief): HiredTask => ({ id, deadline, briefURI: dataURI(text), briefHash: keccak256(toBytes(text)) });
+const leanBrief = (block = '{"commit":"4bd7b5d7e8f3c9a1b2c3d4e5f60718293a4b5c6d","decl":"Erdos1.erdos_1","kind":"proof"}') =>
+  JSON.stringify({ title: "Prove Erdos1.erdos_1 in Lean", brief: `# Prove Erdos1.erdos_1 in Lean 4\n\n\`\`\`lean check\n${block}\n\`\`\``, levels: ["Accepted", "Not accepted"], passIndex: 0 });
+const leanTask = (id: bigint, block?: string) => hiredTask(id, 10_000n, leanBrief(block));
+/** A Lean file of `file` bytes as the service reads it, in a fence whose opening line is padded to make `total` bytes in all. */
+function fenced(total: number, file = MAX_PROOF_BYTES): string {
+  const body = "a".repeat(file - 1);
+  return `\`\`\`lean${" ".repeat(total - body.length - 12)}\n${body}\n\`\`\``;
+}
 const task = hiredTask(7n);
 const KEY = `0x${"4f".repeat(32)}`;
 const TX: Hex = `0x${"fe".repeat(32)}`;
@@ -130,8 +162,16 @@ describe("work", () => {
     expect(chain.publish).toHaveBeenLastCalledWith(7n, "theorem t : True := trivial");
   });
 
+  it("delivers a saved proof attempt of 524,288 bytes, more than any other task's result may hold", async () => {
+    const proof = "a".repeat(MAX_PROOF_BYTES);
+    const { chain, command, work } = setup(async () => "unused", { saved: async () => proof });
+    expect(await work.round()).toEqual({ hired: 1, delivered: 1, failed: 0 });
+    expect(chain.publish).toHaveBeenCalledWith(7n, proof);
+    expect(command.run).not.toHaveBeenCalled();
+  });
+
   it("refuses a saved proof attempt that holds the key or is too large, and never runs the command for it", async () => {
-    for (const proof of [`theorem t : True := trivial -- ${KEY}`, "a".repeat(MAX_RESULT_BYTES + 1)]) {
+    for (const proof of [`theorem t : True := trivial -- ${KEY}`, "a".repeat(MAX_PROOF_BYTES + 1), fenced(MAX_LEAN_RESULT_BYTES + 1)]) {
       const { chain, command, log, work } = setup(async () => "unused", { saved: async () => proof });
       expect(await work.round()).toEqual({ hired: 1, delivered: 0, failed: 1 });
       expect(command.run).not.toHaveBeenCalled();
@@ -246,6 +286,33 @@ describe("work", () => {
     await work.round();
     expect(chain.publish).not.toHaveBeenCalled();
     expect(lastLog(log)).toContain("at most 100000 are accepted");
+  });
+
+  it("holds a task whose lean check block pins nothing to the limit of any other result", async () => {
+    const { chain, log, work } = setup(async () => "a".repeat(MAX_RESULT_BYTES + 1), { tasks: [leanTask(7n, '{"commit":"abc","decl":"Erdos1.erdos_1","kind":"proof"}')] });
+    expect(await work.round()).toMatchObject({ failed: 1, delivered: 0 });
+    expect(chain.publish).not.toHaveBeenCalled();
+    expect(lastLog(log)).toContain("The result is 100001 bytes; at most 100000 are accepted)");
+  });
+
+  it("delivers a Lean task's result of up to 524,288 bytes of Lean, or 525,312 with the fence around it", async () => {
+    for (const result of ["a".repeat(MAX_PROOF_BYTES), fenced(MAX_LEAN_RESULT_BYTES)]) {
+      const { chain, work } = setup(async () => result, { tasks: [leanTask(7n)] });
+      expect(await work.round()).toEqual({ hired: 1, delivered: 1, failed: 0 });
+      expect(chain.publish).toHaveBeenCalledWith(7n, result);
+    }
+  });
+
+  it("refuses a Lean task's result one byte over either Lean limit, and runs the command again", async () => {
+    for (const [result, refusal] of [
+      ["a".repeat(MAX_PROOF_BYTES + 1), "The Lean file in the result is 524289 bytes; a Lean task takes one of at most 524288"],
+      [fenced(MAX_LEAN_RESULT_BYTES + 1), "The result is 525313 bytes; at most 525312 are accepted for a Lean task"],
+    ] as const) {
+      const { chain, log, work } = setup(async () => result, { tasks: [leanTask(7n)] });
+      expect(await work.round()).toMatchObject({ failed: 1, delivered: 0 });
+      expect(chain.publish).not.toHaveBeenCalled();
+      expect(lastLog(log)).toBe(`task 7: failed (${refusal}); retrying in 60 seconds`);
+    }
   });
 
   it("runs the command again after a result over the limit, since the next run can print less", async () => {
@@ -779,10 +846,14 @@ describe("shellCommand", () => {
     await expect(shellCommand("printf '\\377\\376'").run("", {}, 5_000)).rejects.toThrow("not valid UTF-8");
   });
 
-  it("stops a command that prints too much, names the limit a result has, and leaves the task to retry", async () => {
-    const error = await shellCommand("yes | head -c 300000").run("", {}, 5_000).catch((e: unknown) => e);
-    expect((error as Error).message).toBe("The command printed too much and was stopped; at most 100000 bytes are accepted");
+  it("stops a command that prints too much, names the limits a result has, and leaves the task to retry", async () => {
+    const error = await shellCommand("yes | head -c 1100000").run("", {}, 5_000).catch((e: unknown) => e);
+    expect((error as Error).message).toBe("The command printed too much and was stopped; at most 100000 bytes are accepted, and 525312 for a Lean task");
     expect(error).not.toBeInstanceOf(PermanentError);
+  });
+
+  it("keeps all of what a command prints for a Lean file, with room for whitespace and terminal codes", async () => {
+    expect(await shellCommand("yes | head -c 1050624").run("", {}, 5_000)).toHaveLength(2 * MAX_LEAN_RESULT_BYTES);
   });
 
   it("kills a command that ignores SIGTERM, with everything it started", async () => {
@@ -995,5 +1066,21 @@ describe("stopLeftover", () => {
     expect(Date.now() - started).toBeLessThan(2_000);
     // A killed process shows until its new parent reaps it.
     await vi.waitFor(() => expect(alive(pgid)).toBe(false), { timeout: 1_000, interval: 20 });
+  });
+});
+
+describe("tooLarge", () => {
+  it("holds a result to 100,000 bytes, and a Lean task's to 525,312 with the Lean file in it to 524,288", () => {
+    expect([MAX_RESULT_BYTES, MAX_PROOF_BYTES, MAX_LEAN_RESULT_BYTES]).toEqual([100_000, 524_288, 525_312]);
+    expect(tooLarge("a".repeat(100_000), false)).toBeUndefined();
+    expect(tooLarge("é".repeat(50_000), false)).toBeUndefined();
+    expect(tooLarge("a".repeat(100_001), false)).toBe("The result is 100001 bytes; at most 100000 are accepted");
+    expect(tooLarge("é".repeat(50_001), false)).toBe("The result is 100002 bytes; at most 100000 are accepted");
+    expect(tooLarge("a".repeat(MAX_PROOF_BYTES), true)).toBeUndefined();
+    expect(tooLarge("é".repeat(MAX_PROOF_BYTES / 2), true)).toBeUndefined();
+    expect(tooLarge("a".repeat(MAX_PROOF_BYTES + 1), true)).toBe("The Lean file in the result is 524289 bytes; a Lean task takes one of at most 524288");
+    expect(tooLarge(fenced(MAX_LEAN_RESULT_BYTES), true)).toBeUndefined();
+    expect(tooLarge(fenced(MAX_LEAN_RESULT_BYTES + 1), true)).toBe("The result is 525313 bytes; at most 525312 are accepted for a Lean task");
+    expect(tooLarge(fenced(MAX_PROOF_BYTES + 12, MAX_PROOF_BYTES + 1), true)).toBe("The Lean file in the result is 524289 bytes; a Lean task takes one of at most 524288");
   });
 });
