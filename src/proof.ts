@@ -10,13 +10,12 @@ import { keccak256, recoverMessageAddress, toBytes, type Address, type Hex, type
 import { fetchBrief, NotWaiting, PermanentError, reason, Status, workerId, type Chain, type HiredTask, type WorkerChain } from "./chain.js";
 import { cli } from "./invoked.js";
 import { expandHome } from "./key.js";
+import { leanBlockOf, MAX_PROOF_BYTES, proofOf } from "./lean.js";
 import type { Network } from "./network.js";
 import { grouped, hireable, snapshot, when, type Snapshot } from "./standing.js";
 import { isObject, privateDir, readAttempts, saveAttempt, stateDir, type SavedAttempt } from "./state.js";
 import { holdsSecret, loggedTitle, parseBrief, printable } from "./work.js";
 
-/** The most the service takes for one attempt, as for a result. */
-export const MAX_PROOF_BYTES = 100_000;
 /** Attempts close this long before a task's deadline, leaving time for a check and a delivery. */
 export const CLOSES_SEC = 1_200n;
 /** The most attempts one worker may have waiting for a check, however much it stakes. */
@@ -47,46 +46,8 @@ export function receiptMessage(chainId: number, board: Address, r: { task: bigin
   ].join("\n");
 }
 
-const WHOLE_FENCE = /^```(?:lean4?)?[^\S\n]*\n([\s\S]*?)\n?```$/i;
-
-/** The proof the service reads from a text: the inside of one fence that is the whole text, or else the text unchanged. */
-export function proofOf(text: string): string {
-  const inside = WHOLE_FENCE.exec(text.trim())?.[1];
-  return inside !== undefined && !inside.includes("```") ? `${inside}\n` : text;
-}
-
 /** SHA-256 of the proof, as the service records it and the Lean check's verdict binds it. */
 export const proofSha256 = (text: string) => createHash("sha256").update(proofOf(text), "utf8").digest("hex");
-
-export interface LeanTask {
-  decl: string;
-  commit: string;
-  kind: "proof" | "disproof" | "either";
-}
-
-const LEAN_BLOCK = /```lean[^\S\n]+check[^\S\n]*\n([\s\S]*?)```/gi;
-const KINDS = ["proof", "disproof", "either"];
-
-/** What a brief's `lean check` block pins, read as the service reads it; a string says why it pins nothing. Undefined when there is none. */
-export function leanBlockOf(brief: string): LeanTask | string | undefined {
-  const blocks = [...brief.matchAll(LEAN_BLOCK)];
-  if (blocks.length === 0) return undefined;
-  if (blocks.length > 1) return "the brief has more than one lean check block";
-  let spec: unknown;
-  try {
-    spec = JSON.parse(blocks[0]![1]!);
-  } catch {
-    return "the lean check block is not valid JSON";
-  }
-  if (!isObject(spec)) return "the lean check block is not a JSON object";
-  const extra = Object.keys(spec).find((key) => !["decl", "commit", "kind"].includes(key));
-  if (extra) return `the lean check block has "${extra}", and takes only decl, commit and kind`;
-  const { decl, commit, kind } = spec;
-  if (typeof decl !== "string" || decl.length === 0 || decl.length > 300) return "the lean check block names no declaration";
-  if (typeof commit !== "string" || !/^[0-9a-f]{40}$/.test(commit)) return "the lean check block's commit is not a full commit hash";
-  if (typeof kind !== "string" || !KINDS.includes(kind)) return `the lean check block's kind is not one of ${KINDS.join(", ")}`;
-  return { decl, commit, kind: kind as LeanTask["kind"] };
-}
 
 /** Attempts a worker may have waiting for a check: one per minimum stake, at most four, none below the minimum. */
 export function slotsFor(staked: bigint, minStake: bigint): number {

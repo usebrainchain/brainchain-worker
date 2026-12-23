@@ -6,13 +6,16 @@ import { toBytes, type Hex } from "viem";
 
 import { fetchBrief, NotWaiting, PermanentError, reason, RECEIPT_MS, type HiredTask, type WorkerChain } from "./chain.js";
 import { expandHome } from "./key.js";
+import { leanBlockOf, MAX_PROOF_BYTES, proofOf } from "./lean.js";
 import { processGroup, startTime } from "./proc.js";
 import { memoryStore, type Store, type TaskState } from "./state.js";
 
 /** The most the service accepts for one result. */
 export const MAX_RESULT_BYTES = 100_000;
+/** A Lean task's result is its file, bare or in a ```lean fence, and may run longer. */
+export const MAX_LEAN_RESULT_BYTES = MAX_PROOF_BYTES + 1_024;
 /** Where a command's output is cut off, leaving room for the whitespace and terminal codes that are stripped. */
-const OUTPUT_CAP = MAX_RESULT_BYTES * 2;
+const OUTPUT_CAP = MAX_LEAN_RESULT_BYTES * 2;
 /** No new attempt this close to the deadline: the upload can take 30 seconds and the submit's receipt 90. */
 const MARGIN_SEC = 300n;
 const RETRY_SEC = [60n, 240n, 960n];
@@ -379,7 +382,7 @@ export function shellCommand(command: string, graceMs = 10_000): Command {
         child.stdout.on("data", (chunk: Buffer) => {
           size += chunk.byteLength;
           if (size <= OUTPUT_CAP) return void chunks.push(chunk);
-          stop(`The command printed too much and was stopped; at most ${MAX_RESULT_BYTES} bytes are accepted`);
+          stop(`The command printed too much and was stopped; at most ${MAX_RESULT_BYTES} bytes are accepted, and ${MAX_LEAN_RESULT_BYTES} for a Lean task`);
         });
         child.on("error", (error) => {
           clearTimeout(timer);
@@ -425,6 +428,18 @@ export function shellCommand(command: string, graceMs = 10_000): Command {
 export type Log = (message: string) => void;
 
 /**
+ * Why the service would refuse a result as too large, or the Lean check the file in a Lean task's result; undefined
+ * when neither would. A Lean task's result may wrap its file in a fence, and the check holds the file to MAX_PROOF_BYTES.
+ */
+export function tooLarge(text: string, lean: boolean): string | undefined {
+  const bytes = toBytes(text).byteLength;
+  if (!lean) return bytes > MAX_RESULT_BYTES ? `The result is ${bytes} bytes; at most ${MAX_RESULT_BYTES} are accepted` : undefined;
+  if (bytes > MAX_LEAN_RESULT_BYTES) return `The result is ${bytes} bytes; at most ${MAX_LEAN_RESULT_BYTES} are accepted for a Lean task`;
+  const file = toBytes(proofOf(text)).byteLength;
+  return file > MAX_PROOF_BYTES ? `The Lean file in the result is ${file} bytes; a Lean task takes one of at most ${MAX_PROOF_BYTES}` : undefined;
+}
+
+/**
  * Runs the command on one task's input and returns what would be uploaded: its
  * stdout without terminal codes or surrounding whitespace. It throws for output
  * the service would refuse, and for output that holds one of `secrets`, such as
@@ -433,16 +448,16 @@ export type Log = (message: string) => void;
 export async function deliverable(
   command: Command,
   input: string,
-  options: { env: Record<string, string>; timeoutMs: number; secrets: string[]; started?: (pgid: number) => void; finished?: () => void },
+  options: { env: Record<string, string>; timeoutMs: number; secrets: string[]; lean?: boolean; started?: (pgid: number) => void; finished?: () => void },
 ): Promise<string> {
   const output = stripAnsi(await command.run(input, options.env, options.timeoutMs, options.started).finally(options.finished)).trim();
   if (output === "") throw new Error("The command printed nothing");
   if (holdsSecret(output, options.secrets)) {
     throw new PermanentError("The result contains the worker's private key, so it was not uploaded. Check what the command can read");
   }
-  const bytes = toBytes(output).byteLength;
   // Not permanent: a retry runs the command again, and a model's next answer can fit.
-  if (bytes > MAX_RESULT_BYTES) throw new Error(`The result is ${bytes} bytes; at most ${MAX_RESULT_BYTES} are accepted`);
+  const refused = tooLarge(output, options.lean === true);
+  if (refused) throw new Error(refused);
   return output;
 }
 
@@ -669,8 +684,10 @@ export function createWork(options: {
             if (text !== undefined) {
               // Delivered exactly as it was sent: the grade checks this file, and only these bytes were attempted.
               if (holdsSecret(text, secrets)) throw new PermanentError("The saved proof attempt contains the worker's private key, so it was not uploaded");
+              // It was sent for a brief with a lean check block, and the service took it, so the task is a Lean task.
+              const refused = tooLarge(text, true);
+              if (refused) throw new PermanentError(`${refused}, so the saved proof attempt was not uploaded`);
               const bytes = toBytes(text).byteLength;
-              if (bytes > MAX_RESULT_BYTES) throw new PermanentError(`The saved proof attempt is ${bytes} bytes; at most ${MAX_RESULT_BYTES} are accepted`);
               log(`task ${task.id}: delivering the saved proof attempt (${bytes} bytes), exactly as it was sent; the command does not run`);
               attempt.result = text;
               state.tasks[key] = attempt;
@@ -691,7 +708,9 @@ export function createWork(options: {
             log(`task ${task.id}: working on ${loggedTitle(brief.title)}`);
             const input = options.format === "json" ? JSON.stringify(taskInput(task, brief)) : taskPrompt(task, brief);
             const timeoutMs = Math.min(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, Number(task.deadline - MARGIN_SEC - now) * 1000);
-            attempt.result = await deliverable(command, input, { env: { BRAINCHAIN_TASK_ID: key }, timeoutMs, secrets, started: remember, finished: forget });
+            // BrainChain hires no task whose lean check block it cannot check, so a hired task whose block pins a theorem is a Lean task.
+            const lean = typeof leanBlockOf(brief.brief) === "object";
+            attempt.result = await deliverable(command, input, { env: { BRAINCHAIN_TASK_ID: key }, timeoutMs, secrets, lean, started: remember, finished: forget });
             state.tasks[key] = attempt;
             store.save();
           }
