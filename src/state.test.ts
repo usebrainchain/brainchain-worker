@@ -75,6 +75,8 @@ describe("fileStore", () => {
       state({ tasks: "x" }),
       state({ tasks: { "7": { failures: "1", nextAt: 0 } } }),
       state({ tasks: { "7": { failures: 0, nextAt: 1.5 } } }),
+      state({ tasks: { "7": { failures: 0, nextAt: 0, question: { text: "Net?", until: "soon" } } } }),
+      state({ tasks: { "7": { failures: 0, nextAt: 0, question: { until: 1_060 } } } }),
       state({ tasks: { "7": { failures: 0, nextAt: 0, stored: { uri: "https://brain.example/7", hash: "0x12" } } } }),
       state({ hired: 5 }),
       state({ hired: { block: 10, tasks: ["abc"] } }),

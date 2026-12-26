@@ -18,6 +18,17 @@ export interface TaskState {
   failures: number;
   /** Chain time, in seconds, before which the task is not tried again. */
   nextAt: number;
+  /** The question the command asked in place of a deliverable, and what came of it. */
+  question?: AskedQuestion;
+}
+
+export interface AskedQuestion {
+  text: string;
+  /** Chain time, in seconds, until which the work waits for an answer. */
+  until: number;
+  answer?: string;
+  /** Set when the service did not take the question, so the work goes on as if none was asked. */
+  refused?: true;
 }
 
 /** A delivered task: watched until it settles, then, when paid, minted for at most once an hour. */
@@ -320,10 +331,14 @@ const isCount = (value: unknown): value is number => Number.isSafeInteger(value)
 const isHash = (value: unknown) => typeof value === "string" && /^0x[0-9a-fA-F]{64}$/.test(value);
 const isIds = (value: unknown) => Array.isArray(value) && value.every((id) => typeof id === "string" && /^\d+$/.test(id));
 
+const isAsked = (value: unknown): value is AskedQuestion =>
+  isObject(value) && typeof value.text === "string" && isCount(value.until) && (value.answer === undefined || typeof value.answer === "string") && (value.refused === undefined || value.refused === true);
+
 function isTask(value: unknown): value is TaskState {
   if (!isObject(value) || !isCount(value.failures) || !isCount(value.nextAt)) return false;
   if (value.result !== undefined && typeof value.result !== "string") return false;
   if (value.tx !== undefined && !isHash(value.tx)) return false;
+  if (value.question !== undefined && !isAsked(value.question)) return false;
   return value.stored === undefined || (isObject(value.stored) && typeof value.stored.uri === "string" && isHash(value.stored.hash));
 }
 

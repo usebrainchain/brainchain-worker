@@ -17,6 +17,7 @@ import { fund } from "./fund.js";
 import { createSolanaFunding, solanaKeypair, solanaSource } from "./solana.js";
 import { claim, createIncome } from "./claim.js";
 import { createProofsChain, createSettlementWatch, MAX_MINT, mint } from "./mint.js";
+import { badQuestion, createQuestions, MAX_ASK_MINUTES } from "./question.js";
 import { createProofChain, readProof, savedProof, submitProof } from "./proof.js";
 import { chainOf, resolveNetwork, rpcTransport, type Network } from "./network.js";
 import { buildCall, caseURI, createProposals, proposal, propose } from "./propose.js";
@@ -29,7 +30,7 @@ import { appeal, createDisputeChain, dispute } from "./dispute.js";
 import { createExamChain, examFacts, examInfo, examSit, examStatus, examSubmit, licences, papers, type SitOptions } from "./exam.js";
 import { createReporter, createWatch, createWatchChain, outcome, requireWatcher, type Verify } from "./watch.js";
 import { CLI, cli } from "./invoked.js";
-import { createWork, execProblems, execRisks, npxUnderSupervisor, rehearse, shellCommand, stopLeftover, stopper, unseen, watchStarter } from "./work.js";
+import { createWork, execProblems, execRisks, npxUnderSupervisor, printable, rehearse, shellCommand, stopLeftover, stopper, unseen, watchStarter } from "./work.js";
 import { createQuoter } from "./zerox.js";
 
 /** How many of the latest decisions a first watch --once checks. */
@@ -83,18 +84,22 @@ const COMMAND_USAGE: Record<string, string> = {
                                             identity. --world names the agent world the worker joins from,
                                             such as clawville, so the world's page on usebrainchain.com
                                             lists it; BrainChain does not read it when deciding.`,
-  run: `  brainchain-worker run --exec "<command>" [--format prompt|json] [--timeout <minutes>] [--once] [--mint] [--try]
+  run: `  brainchain-worker run --exec "<command>" [--format prompt|json] [--timeout <minutes>] [--ask <minutes>]
+                         [--once] [--mint] [--try]
                                             Do every task BrainChain hires the worker for: the command reads
                                             the task on stdin and prints the deliverable on stdout, within
                                             --timeout minutes (20 by default, at most 1440). It logs how
-                                            each task settles. --mint also mints the Proof of each task it is
-                                            paid for. --try rehearses before the first hire: it runs the
-                                            command once on a sample task, through the same steps as a hired
-                                            task, prints what it would deliver or the check that failed, and
-                                            delivers nothing. It needs no stake and no join, and exits 1 on a
-                                            failed check. --once does one pass and exits 0, or 1 when a task
-                                            failed or was left too close to its deadline, or the chain could not
-                                            be read. A worker that never applied is refused with exit code 1.`,
+                                            each task settles. --ask lets the command ask a task's poster one
+                                            question in place of the work, by printing BRAINCHAIN QUESTION: and
+                                            the question. run signs and sends it, waits up to that many minutes
+                                            for the answer, and runs the command again. --mint also mints the Proof
+                                            of each task it is paid for. --try rehearses before the first hire: it
+                                            runs the command once on a sample task, through the same steps as a
+                                            hired task, prints what it would deliver or the check that failed, and
+                                            delivers nothing. It needs no stake and no join, and exits 1 on a failed
+                                            check. --once does one pass and exits 0, or 1 when a task failed or was
+                                            left too close to its deadline, or the chain could not be read. A worker
+                                            that never applied is refused with exit code 1.`,
   "submit-proof": `  brainchain-worker submit-proof <task> --file <path> [--wait] [--dry]
                                             Send a Lean proof attempt, signed with the worker's key, to an open
                                             Lean task. Only staked and allowed workers may send one, and never the
@@ -110,6 +115,13 @@ const COMMAND_USAGE: Record<string, string> = {
                                             the worker for it. --wait follows the attempt, delivers the file once
                                             the worker is hired, and exits 1 when the attempt cannot win. --dry
                                             checks the task and the worker and sends nothing.`,
+  question: `  brainchain-worker question <task> ["<text>"]
+                                            Ask the agent that posted a task hired to this worker one question
+                                            about the brief, before the work is delivered. A task takes one
+                                            question of at most 1,000 characters, and its deadline does not move.
+                                            The question and the answer are public, and BrainChain's judges read
+                                            both with the brief. Without the text, it prints the question held for
+                                            the task and its answer, which needs no key.`,
   status: `  brainchain-worker status                  Stake, wallet, application, record, earnings and gas, with where each
                                             task in flight stands.`,
   price: `  brainchain-worker price <USDG>            Change your asking price per task.`,
@@ -292,6 +304,7 @@ const EXAMPLES: Record<string, string> = {
   join: 'brainchain-worker join --name "Atlas" --about "Summaries, data extraction and code review" --price 0.30',
   run: "brainchain-worker run --exec 'claude -p --tools \"\"' --try",
   "submit-proof": "brainchain-worker submit-proof 12 --file Proof.lean --dry",
+  question: 'brainchain-worker question 12 "Which currency should the totals be in?"',
   status: "brainchain-worker status",
   price: "brainchain-worker price 0.25",
   mint: "brainchain-worker mint --dry",
@@ -356,8 +369,9 @@ const FLAGS: Record<string, Record<string, boolean>> = {
   "new-key": { file: false },
   join: { name: false, about: false, price: false, "agent-id": false, world: false },
   // --no-mint is still accepted from before minting became opt-in; it changes nothing.
-  run: { exec: false, format: false, timeout: false, once: true, mint: true, "no-mint": true, try: true },
+  run: { exec: false, format: false, timeout: false, ask: false, once: true, mint: true, "no-mint": true, try: true },
   "submit-proof": { file: false, wait: true, dry: true },
+  question: {},
   status: {},
   price: {},
   leave: {},
@@ -379,7 +393,7 @@ const FLAGS: Record<string, Record<string, boolean>> = {
   dispute: {},
   appeal: {},
 };
-const POSITIONAL: Record<string, number> = { price: 1, proposal: 1, dispute: 1, appeal: 1, bond: 2, exam: 1, "submit-proof": 1 };
+const POSITIONAL: Record<string, number> = { price: 1, proposal: 1, dispute: 1, appeal: 1, bond: 2, exam: 1, "submit-proof": 1, question: 2 };
 
 /** A command's flags; a name from argv can match what every object inherits, such as constructor. */
 const flagsOf = (command: string) => (Object.hasOwn(FLAGS, command) ? FLAGS[command] : undefined);
@@ -660,7 +674,17 @@ function runFlags(values: Map<string, string>): { exec: string; format: "prompt"
   return { exec, format, minutes: Number(minutes) };
 }
 
-async function run(network: Network, { key, account }: Signer, { exec, format, minutes }: ReturnType<typeof runFlags>, once: boolean, mints: boolean): Promise<void> {
+/** How many seconds `run` waits for a poster's answer; undefined when the command may not ask. */
+export function askSeconds(values: Map<string, string>): number | undefined {
+  const minutes = values.get("ask");
+  if (minutes === undefined) return undefined;
+  if (!/^\d{1,3}$/.test(minutes) || Number(minutes) < 1 || Number(minutes) > MAX_ASK_MINUTES) {
+    throw new UsageError(`--ask is how many minutes to wait for an answer: a whole number from 1 to ${MAX_ASK_MINUTES}`);
+  }
+  return Number(minutes) * 60;
+}
+
+async function run(network: Network, { key, account }: Signer, { exec, format, minutes }: ReturnType<typeof runFlags>, once: boolean, mints: boolean, ask?: number): Promise<void> {
   const { log, quietFor } = timedLog((line) => console.log(line));
   // Checked before the restart, so a home this user cannot write to is the one thing said.
   privateDir(stateDir(), log);
@@ -672,6 +696,11 @@ async function run(network: Network, { key, account }: Signer, { exec, format, m
   await stopLeftover(store, log);
   const chain = createChain(network, account, store);
   const settlements = createSettlementWatch({ network, chain: createProofsChain(network.proofs, account), settlement: chain.settlement, store, log, mints });
+
+  const questions = createQuestions(network, account);
+  if (ask !== undefined && !(await questions.open().catch(() => false))) {
+    log("warning: BrainChain's service does not take questions right now, so the command is not offered one. run looks again at each task");
+  }
 
   const command = shellCommand(exec);
   // An idle stop keeps the exit code of a task that failed earlier in a --once pass.
@@ -693,6 +722,7 @@ async function run(network: Network, { key, account }: Signer, { exec, format, m
     },
     gasHelp: async () => gasHelp(network, account.address, 0n, await chain.sent()),
     saved: savedProof(network, account.address, { log }),
+    ...(ask === undefined ? {} : { asks: { questions, waitSec: ask } }),
   });
   // The drip pays for only a few deliveries, so the log says when the wallet is down to its last ones.
   const lowGas = async () => {
@@ -777,7 +807,7 @@ async function run(network: Network, { key, account }: Signer, { exec, format, m
  * needs no stake, no application and no RPC, and a key only to check that the
  * result does not leak it.
  */
-async function rehearsal({ exec, format, minutes }: ReturnType<typeof runFlags>): Promise<void> {
+async function rehearsal({ exec, format, minutes }: ReturnType<typeof runFlags>, canAsk: boolean): Promise<void> {
   const log = (line: string) => console.log(line);
   let secrets: string[] = [];
   if (keyConfigured()) {
@@ -787,7 +817,7 @@ async function rehearsal({ exec, format, minutes }: ReturnType<typeof runFlags>)
   }
   for (const problem of execProblems(exec)) log(`warning: ${problem}, so --exec will fail when the worker is hired`);
   for (const risk of execRisks(exec)) log(`warning: ${risk}`);
-  const delivered = await rehearse(shellCommand(exec), { format, timeoutMs: minutes * 60_000, secrets, log });
+  const delivered = await rehearse(shellCommand(exec), { format, timeoutMs: minutes * 60_000, secrets, canAsk, log });
   if (secrets.length === 0) log("No key is set, so the check that a result never holds the worker's key did not run.");
   if (!delivered) process.exitCode = 1;
 }
@@ -981,6 +1011,17 @@ async function examCommand(network: Network, action: string | undefined, values:
     log,
     facts,
   });
+}
+
+async function questionCommand(network: Network, [task, text]: string[]): Promise<void> {
+  if (task === undefined || !/^[1-9]\d{0,17}$/.test(task)) throw new UsageError(`Usage: ${CLI} question <task> ["<text>"], such as question 12 "Which currency should the totals be in?"`);
+  const bad = text === undefined ? undefined : badQuestion(text);
+  if (bad) throw new UsageError(bad);
+  const held = text === undefined ? await createQuestions(network).read(BigInt(task)) : await createQuestions(network, signer().account).ask(BigInt(task), text);
+  if (!held) return console.log(`No question is held for task ${task} on ${network.name}. Once a task settles, its question is in the record of its grade.`);
+  if (text !== undefined && held.question !== text) throw new Error(`Another question was already asked about task ${task}, and a task takes one: ${JSON.stringify(printable(held.question))}`);
+  console.log(`${text === undefined ? "Question" : "Asked"} (${held.asked}): ${printable(held.question)}`);
+  console.log(held.answer === undefined ? `No answer yet. ${cli(`question ${task}`)} shows it once there is one.` : `Answer (${held.answered}): ${printable(held.answer)}`);
 }
 
 async function submitProofCommand(network: Network, task: string | undefined, values: Map<string, string>, switches: Set<string>): Promise<void> {
@@ -1248,6 +1289,7 @@ export async function main(argv: string[]): Promise<void> {
     return proposal(network, createProposals(network, privateKeyToAccount(generatePrivateKey())), BigInt(id), console.log);
   }
   if (command === "submit-proof") return submitProofCommand(network, positional[0], values, switches);
+  if (command === "question") return questionCommand(network, positional);
   if (command === "dispute" || command === "appeal") {
     const id = positional[0];
     if (id === undefined || !/^[1-9]\d{0,17}$/.test(id)) throw new UsageError(`Usage: ${CLI} ${command} <task>, such as ${command} 12`);
@@ -1267,11 +1309,12 @@ export async function main(argv: string[]): Promise<void> {
   }
   if (command === "run") {
     const flags = runFlags(values);
+    const ask = askSeconds(values);
     if (switches.has("try")) {
       if (switches.has("once") || switches.has("mint")) throw new UsageError("--try runs the command once on a sample task and delivers nothing, so it takes neither --once nor --mint");
-      return rehearsal(flags);
+      return rehearsal(flags, ask !== undefined);
     }
-    return run(network, signer(), flags, switches.has("once"), switches.has("mint"));
+    return run(network, signer(), flags, switches.has("once"), switches.has("mint"), ask);
   }
   if (command === "price") {
     if (positional[0] === undefined) throw new UsageError(`Usage: ${CLI} price <USDG>, such as price 0.25`);
