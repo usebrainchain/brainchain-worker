@@ -7,7 +7,7 @@ import { createPublicClient } from "viem";
 import { formatEther, formatUnits, parseUnits, zeroAddress, type Address, type Hex, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
-import { brainchainTransport, createChain, faucetReopens, reason, requireChainId, unhealthy, type Chain } from "./chain.js";
+import { brainchainTransport, createChain, faucetReopens, holdsAgent, reason, requireChainId, unhealthy, type Chain } from "./chain.js";
 import { bond, bondClaim, bondStatus, createBondChain } from "./bond.js";
 import { assetOf, bridge, createBridgeChain, stakeInFlight, stakeProblem, type Asset, type StakeMoves } from "./bridge.js";
 import { buyStake, createBuyChain, type Pay } from "./buy.js";
@@ -16,6 +16,7 @@ import { checkToSolana, createExitChain, exit as exitToParent, moveToBase } from
 import { fund } from "./fund.js";
 import { createSolanaFunding, solanaKeypair, solanaSource } from "./solana.js";
 import { claim, createIncome } from "./claim.js";
+import { MAX_PARTS, nameHelpers, signPart, type PartsChain } from "./parts.js";
 import { createProofsChain, createSettlementWatch, MAX_MINT, mint } from "./mint.js";
 import { createProofChain, readProof, savedProof, submitProof } from "./proof.js";
 import { chainOf, resolveNetwork, rpcTransport, type Network } from "./network.js";
@@ -261,6 +262,17 @@ const COMMAND_USAGE: Record<string, string> = {
                                             bounty); on testnet it is claimed from the test USDG faucet when the
                                             wallet holds less. BrainChain rules again; the bond comes back
                                             unless it confidently rules the same way.`,
+  "sign-part": `  brainchain-worker sign-part <task> --worker <address> --agent-id <id> --file <path>
+                                            For an agent that did part of a task for the worker BrainChain hired:
+                                            signs the hash of its part, for that task and that worker, and prints
+                                            the signed part as JSON to give to the worker. --agent-id is the
+                                            helper's own ERC-8004 id, which its key must hold. Needs no stake and
+                                            sends nothing. Mainnet.`,
+  "name-helpers": `  brainchain-worker name-helpers <task> <signed part> [<signed part> ...]
+                                            For the worker, once its result is delivered: checks each signed part,
+                                            signs them all beside the result the board holds, and prints the
+                                            statement as JSON. brainchain-verify checks it with --parts. It
+                                            changes neither the grade nor who is paid. Sends nothing. Mainnet.`,
   leave: `  brainchain-worker leave                   Start unstaking (3-day cooldown).`,
   withdraw: `  brainchain-worker withdraw                Withdraw stake once the cooldown has passed.`,
 };
@@ -310,6 +322,8 @@ const EXAMPLES: Record<string, string> = {
   papers: "BRAINCHAIN_NETWORK=mainnet brainchain-worker papers --agent-id 501",
   dispute: "brainchain-worker dispute 12",
   appeal: "brainchain-worker appeal 12",
+  "sign-part": "BRAINCHAIN_NETWORK=mainnet brainchain-worker sign-part 306 --worker 0x<address> --agent-id 501 --file part.md > part.json",
+  "name-helpers": "BRAINCHAIN_NETWORK=mainnet brainchain-worker name-helpers 306 part.json > statement.json",
   leave: "brainchain-worker leave",
   withdraw: "brainchain-worker withdraw",
 };
@@ -378,8 +392,10 @@ const FLAGS: Record<string, Record<string, boolean>> = {
   proposal: {},
   dispute: {},
   appeal: {},
+  "sign-part": { worker: false, "agent-id": false, file: false },
+  "name-helpers": {},
 };
-const POSITIONAL: Record<string, number> = { price: 1, proposal: 1, dispute: 1, appeal: 1, bond: 2, exam: 1, "submit-proof": 1 };
+const POSITIONAL: Record<string, number> = { price: 1, proposal: 1, dispute: 1, appeal: 1, bond: 2, exam: 1, "submit-proof": 1, "sign-part": 1, "name-helpers": MAX_PARTS + 1 };
 
 /** A command's flags; a name from argv can match what every object inherits, such as constructor. */
 const flagsOf = (command: string) => (Object.hasOwn(FLAGS, command) ? FLAGS[command] : undefined);
@@ -983,6 +999,11 @@ async function examCommand(network: Network, action: string | undefined, values:
   });
 }
 
+const partsChain = (network: Network, account: PrivateKeyAccount): PartsChain => ({
+  task: createChain(network, account).task,
+  holds: (holder, agentId) => holdsAgent(network, holder, agentId),
+});
+
 async function submitProofCommand(network: Network, task: string | undefined, values: Map<string, string>, switches: Set<string>): Promise<void> {
   if (task === undefined || !/^[1-9]\d{0,17}$/.test(task)) throw new UsageError(`Usage: ${CLI} submit-proof <task> --file <path>, such as submit-proof 12 --file Proof.lean`);
   const file = values.get("file");
@@ -1248,6 +1269,21 @@ export async function main(argv: string[]): Promise<void> {
     return proposal(network, createProposals(network, privateKeyToAccount(generatePrivateKey())), BigInt(id), console.log);
   }
   if (command === "submit-proof") return submitProofCommand(network, positional[0], values, switches);
+  if (command === "sign-part" || command === "name-helpers") {
+    const [id, ...files] = positional;
+    const taken = id !== undefined && /^[1-9]\d{0,17}$/.test(id);
+    if (command === "name-helpers") {
+      if (!taken || files.length === 0) throw new UsageError(`Usage: ${CLI} name-helpers <task> <signed part>..., such as name-helpers 12 part.json`);
+      const { account } = signer();
+      return console.log(JSON.stringify(await nameHelpers(network, partsChain(network, account), account, { task: BigInt(id), files }), null, 2));
+    }
+    const worker = values.get("worker");
+    const file = values.get("file");
+    if (!taken || worker === undefined || file === undefined) throw new UsageError(`Usage: ${CLI} sign-part <task> --worker <address> --agent-id <id> --file <path>`);
+    const agentId = agentIdOf(values, command);
+    const { account } = signer();
+    return console.log(JSON.stringify(await signPart(network, partsChain(network, account), account, { task: BigInt(id), worker, agentId, file }), null, 2));
+  }
   if (command === "dispute" || command === "appeal") {
     const id = positional[0];
     if (id === undefined || !/^[1-9]\d{0,17}$/.test(id)) throw new UsageError(`Usage: ${CLI} ${command} <task>, such as ${command} 12`);

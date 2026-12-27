@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "chainId": 274663,
+  "board": "0xf72857aABB25Fe1393b57d2356A090A7000ED13e",
+  "task": "306",
+  "worker": "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A",
+  "resultHash": "0x5285679d3f1e2146aca13c992e95eb08cd9c762b0dbd8b8eea27de34b8b742d0",
+  "parts": [
+    {
+      "agent": {
+        "chainId": 4663,
+        "registry": "0x8004A169FB4a3325136EB29fA0ceB6D2e539a432",
+        "id": "501"
+      },
+      "account": "0x1563915e194D8CfBA1943570603F7606A3115508",
+      "hash": "0x673bf059dd0763caaf6ed5d05981eec8a67afbcd70c665729a12b41853a0ee69",
+      "signature": "0x6f4692a5f2325984cc5b7ab9bfd456d82a0106890b3e1577be1ffe969798c482653c44350ad8203a231178a1136b959b1a0e5f4f681797f0b5bd9b8f00588c311c"
+    }
+  ],
+  "signature": "0xd1fa9c3db4ae1860a3f8d377257dc7953fdc7defa1265e0ca0314da5afcc9cd73c449fb68197705ba62b048189610af82be1a69206ebe0c4d55b3746176064471c"
+}
