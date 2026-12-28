@@ -91,6 +91,8 @@ function fakeChain(options: { task?: Partial<BoardTask>; brief?: string; standin
       return TX;
     }),
     resultHash: vi.fn(async () => task.resultHash),
+    landed: vi.fn(async () => true),
+    settlement: vi.fn(async () => undefined),
   } satisfies ProofChain;
   return chain;
 }

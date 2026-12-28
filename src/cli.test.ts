@@ -155,6 +155,8 @@ describe("help", () => {
         [["submit-proof", "12", "--file", "Proof.lean", "--wait", "--dry"], "--dry sends nothing, so there is no attempt to --wait for"],
         [["submit-proof", "12", "13", "--file", "Proof.lean"], `Unexpected "13" (see ${CLI} --help)`],
         [["submit-proof", "12", "--file", "no-such-proof.lean"], "--file names no-such-proof.lean, which could not be read (ENOENT)"],
+        [["submit-proof", "12", "--file", "Proof.lean", "--checker", "http://check.example.com"], "--checker must be an https URL, or http on localhost or 127.0.0.1"],
+        [["submit-proof", "12", "--file", "Proof.lean", "--checker"], "--checker needs a value"],
       ];
       for (const [argv, said] of refusals) await expect(main(argv), argv.join(" ")).rejects.toThrow(said);
       await expect(main(["run", "--exec", "cat"])).rejects.toThrow("Set BRAINCHAIN_WORKER_KEY");

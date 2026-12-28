@@ -173,6 +173,8 @@ function setup(network = TESTNET) {
       throw new Error("not delivering");
     },
     resultHash: async () => NO_HASH,
+    landed: async () => undefined,
+    settlement: async () => undefined,
   };
   return { worker, brain, taken, fetcher, chain };
 }

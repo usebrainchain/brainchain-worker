@@ -17,12 +17,12 @@ import { fund } from "./fund.js";
 import { createSolanaFunding, solanaKeypair, solanaSource } from "./solana.js";
 import { claim, createIncome } from "./claim.js";
 import { createProofsChain, createSettlementWatch, MAX_MINT, mint } from "./mint.js";
-import { createProofChain, readProof, savedProof, submitProof } from "./proof.js";
-import { chainOf, resolveNetwork, rpcTransport, type Network } from "./network.js";
+import { createProofChain, readProof, savedProof, submitOnce, submitProof } from "./proof.js";
+import { chainOf, resolveNetwork, rpcTransport, serviceURL, type Network } from "./network.js";
 import { buildCall, caseURI, createProposals, proposal, propose } from "./propose.js";
 import { relayPrice } from "./relay.js";
 import { deliveries, deliveriesAfterJoin, deliveriesLeft, ethNeeded, flightLine, gasHelp, gasLine, hireable, joinLimits, shortOfGas, shortOfStake, snapshot, stake, unapplied, usdg, wallet, when } from "./standing.js";
-import { openStore, privateDir, readStakeMoves, readWatched, saveStakeMove, stateDir, writeWatched } from "./state.js";
+import { openStore, privateDir, readAttempts, readStakeMoves, readWatched, saveStakeMove, stateDir, writeWatched } from "./state.js";
 import { clearKeyFromEnvironment, expandHome, keyConfigured, keyText, refuseReadableKeyFile, takeHandoff, writeKeyFile } from "./key.js";
 import { createCreditChain, credit } from "./credit.js";
 import { appeal, createDisputeChain, dispute } from "./dispute.js";
@@ -95,7 +95,7 @@ const COMMAND_USAGE: Record<string, string> = {
                                             failed check. --once does one pass and exits 0, or 1 when a task
                                             failed or was left too close to its deadline, or the chain could not
                                             be read. A worker that never applied is refused with exit code 1.`,
-  "submit-proof": `  brainchain-worker submit-proof <task> --file <path> [--wait] [--dry]
+  "submit-proof": `  brainchain-worker submit-proof <task> --file <path> [--wait] [--dry] [--checker <url>]
                                             Send a Lean proof attempt, signed with the worker's key, to an open
                                             Lean task. Only staked and allowed workers may send one, and never the
                                             task's poster. The first attempt the Lean check accepts, in the order
@@ -109,7 +109,12 @@ const COMMAND_USAGE: Record<string, string> = {
                                             The attempt is saved, so a running run delivers it if BrainChain hires
                                             the worker for it. --wait follows the attempt, delivers the file once
                                             the worker is hired, and exits 1 when the attempt cannot win. --dry
-                                            checks the task and the worker and sends nothing.`,
+                                            checks the task and the worker and sends nothing.
+                                            A rule-graded task takes attempts from any account but the poster,
+                                            with or without a stake, at the Lean check, which --checker or
+                                            BRAINCHAIN_LEAN_CHECK_URL replaces. They close 50 minutes before the
+                                            deadline. --wait then follows the attempt to the hire, delivers the
+                                            file and follows the task until it is paid.`,
   status: `  brainchain-worker status                  Stake, wallet, application, record, earnings and gas, with where each
                                             task in flight stands.`,
   price: `  brainchain-worker price <USDG>            Change your asking price per task.`,
@@ -337,6 +342,9 @@ Environment:
                           (https://mainnet.base.org).
   BRAINCHAIN_SERVICE_URL  Overrides the BrainChain service that keeps results: https, or http on
                           localhost or 127.0.0.1.
+  BRAINCHAIN_LEAN_CHECK_URL
+                          Overrides the Lean check that takes attempts on rule-graded tasks
+                          (https://lean-check.usebrainchain.com): https, or http on localhost or 127.0.0.1.
 
 The command sees the worker's environment without any BRAINCHAIN_ variable, plus BRAINCHAIN_TASK_ID.
 run restarts itself in place at start on Node.js 22.15 or later, so its own environment holds no key either.
@@ -357,7 +365,7 @@ const FLAGS: Record<string, Record<string, boolean>> = {
   join: { name: false, about: false, price: false, "agent-id": false, world: false },
   // --no-mint is still accepted from before minting became opt-in; it changes nothing.
   run: { exec: false, format: false, timeout: false, once: true, mint: true, "no-mint": true, try: true },
-  "submit-proof": { file: false, wait: true, dry: true },
+  "submit-proof": { file: false, wait: true, dry: true, checker: false },
   status: {},
   price: {},
   leave: {},
@@ -672,12 +680,16 @@ async function run(network: Network, { key, account }: Signer, { exec, format, m
   await stopLeftover(store, log);
   const chain = createChain(network, account, store);
   const settlements = createSettlementWatch({ network, chain: createProofsChain(network.proofs, account), settlement: chain.settlement, store, log, mints });
+  // submit-proof --wait delivers a task this worker sent proof attempts for too, so for those the two take turns.
+  const inTurn = submitOnce(network, chain, account.address);
+  const submit: typeof chain.submit = (task, ...rest) =>
+    readAttempts(account.address, network, task.toString(), stateDir(), (m) => log(`warning: ${m}`)) ? inTurn(task, ...rest) : chain.submit(task, ...rest);
 
   const command = shellCommand(exec);
   // An idle stop keeps the exit code of a task that failed earlier in a --once pass.
   const stop = stopper({ busy: () => work.busy(), kill: command.kill, log, exit: (code) => process.exit(code || process.exitCode) });
   const work = createWork({
-    chain,
+    chain: { ...chain, submit },
     command,
     format,
     log,
@@ -990,6 +1002,8 @@ async function submitProofCommand(network: Network, task: string | undefined, va
   const wait = switches.has("wait");
   const dry = switches.has("dry");
   if (wait && dry) throw new UsageError("--dry sends nothing, so there is no attempt to --wait for");
+  const checker = values.get("checker");
+  const on = checker === undefined ? network : { ...network, leanCheck: serviceURL(checker, "--checker") };
   const text = readProof(file);
   const { key, account } = signer();
   let stopping = false;
@@ -1002,7 +1016,7 @@ async function submitProofCommand(network: Network, task: string | undefined, va
       });
     }
   }
-  const succeeded = await submitProof(network, createProofChain(createChain(network, account), account), {
+  const succeeded = await submitProof(on, createProofChain(createChain(on, account), account), {
     task: BigInt(task),
     text,
     file,
