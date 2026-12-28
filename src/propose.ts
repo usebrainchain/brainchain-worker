@@ -177,8 +177,11 @@ export function buildCall(network: Network, proposer: Address, input: { target: 
     throw new ProposalError("--data has bytes beyond the call's arguments");
   }
   const args = decoded.args ?? [];
-  if (target === "board" && decoded.functionName === "setWorkerAllowed" && args[1] === true && String(args[0]).toLowerCase() === proposer.toLowerCase()) {
-    throw new ProposalError(`Allowing your own wallet to work is an application: run ${cli("join")}, which stakes and applies in one go`);
+  if (target === "board" && decoded.functionName === "setWorkerAllowed" && args[1] === true) {
+    if (String(args[0]).toLowerCase() === proposer.toLowerCase()) {
+      throw new ProposalError(`Allowing your own wallet to work is an application: run ${cli("join")}, which stakes and applies in one go`);
+    }
+    throw new ProposalError(`Only ${args[0]} can apply to work, from that wallet with ${cli("join")}; ProposalBonds refuses an allow-listing for anyone but the proposer`);
   }
   return { target, address, data, text: `${decoded.functionName}(${args.map(show).join(", ")})` };
 }
