@@ -33,6 +33,7 @@ import {
   taskPrompt,
   tooLarge,
   type Command,
+  type Saved,
   firstProgram,
   programFound,
   watchStarter,
@@ -79,7 +80,7 @@ function setup(
     failed?: () => void;
     delivered?: (task: bigint) => void;
     gasHelp?: () => Promise<string>;
-    saved?: (task: HiredTask) => Promise<string | undefined>;
+    saved?: (task: HiredTask) => Promise<Saved>;
   } = {},
 ) {
   let now = 1_000n;
@@ -178,6 +179,20 @@ describe("work", () => {
       expect(chain.publish).not.toHaveBeenCalled();
       expect(lastLog(log)).toContain("no retry can fix that");
     }
+  });
+
+  it("leaves a task the saved hook says to leave, running no command and submitting nothing, and says so once", async () => {
+    const line = "this worker's attempt 3 won it on the Lean check, but the file that passed is not saved on this machine";
+    const saved = vi.fn(async (t: HiredTask): Promise<Saved> => (t.id === 7n ? { leave: line } : undefined));
+    const { chain, command, log, work } = setup(async () => "from the command", { tasks: [hiredTask(7n), hiredTask(8n)], saved });
+    expect(await work.round()).toEqual({ hired: 2, delivered: 1, failed: 0 });
+    expect(await work.round()).toEqual({ hired: 1, delivered: 0, failed: 0 });
+    expect(command.run).toHaveBeenCalledOnce();
+    expect(command.run.mock.calls[0]![1]).toEqual({ BRAINCHAIN_TASK_ID: "8" });
+    expect(chain.publish.mock.calls.map(([id]) => id)).toEqual([8n]);
+    expect(chain.submit.mock.calls.map(([id]) => id)).toEqual([8n]);
+    expect(log.mock.calls.filter(([said]) => String(said).startsWith("task 7:"))).toEqual([[`task 7: ${line}`]]);
+    expect(saved).toHaveBeenCalledTimes(2);
   });
 
   it("retries a task whose saved proof attempt could not be chosen yet", async () => {

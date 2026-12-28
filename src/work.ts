@@ -575,6 +575,13 @@ export function stopper(options: { busy: () => boolean; kill: () => void; log: L
 }
 
 /**
+ * What `run` does with a hired task in place of its command: deliver this exact text, leave the task alone and say why
+ * once (a rule-graded task whose passing file is not on this machine, which no other result can be paid for), or, when
+ * undefined, run the command.
+ */
+export type Saved = string | { leave: string } | undefined;
+
+/**
  * Delivers every task this worker is hired for, earliest deadline first: read
  * the brief, run the command, upload and submit the result. A failure is
  * retried with backoff while there is time before the deadline, unless no
@@ -598,7 +605,7 @@ export function createWork(options: {
   gasHelp?: () => Promise<string>;
   fetchBrief?: typeof fetchBrief;
   /** The exact text to deliver for a task instead of running the command, as for a Lean proof attempt BrainChain hired the worker for. */
-  saved?: (task: HiredTask) => Promise<string | undefined>;
+  saved?: (task: HiredTask) => Promise<Saved>;
 }) {
   const { chain, command } = options;
   const read = options.fetchBrief ?? fetchBrief;
@@ -681,6 +688,11 @@ export function createWork(options: {
           }
           if (attempt.result === undefined) {
             const text = await options.saved?.(task);
+            if (typeof text === "object") {
+              finish(key);
+              log(`task ${task.id}: ${text.leave}`);
+              continue;
+            }
             if (text !== undefined) {
               // Delivered exactly as it was sent: the grade checks this file, and only these bytes were attempted.
               if (holdsSecret(text, secrets)) throw new PermanentError("The saved proof attempt contains the worker's private key, so it was not uploaded");

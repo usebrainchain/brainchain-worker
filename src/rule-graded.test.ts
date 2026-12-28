@@ -617,17 +617,86 @@ describe("submitOnce", () => {
 describe("savedProof for a rule-graded task", () => {
   const hired: HiredTask = { id: 40n, deadline: NOW + 7_200n, briefURI: dataURI(BRIEF), briefHash: keccak256(toBytes(BRIEF)) };
   const hash = keccak256(toBytes(PROOF));
+  const other = "import Mathlib\n\ntheorem OMA.solution : True := trivial\n";
+  const save = (folder: string, text: string, attempt: number) =>
+    saveAttempt(solver.address, TESTNET, { task: "40", board: BOARD, chainId: TESTNET.chainId, checker: CHECK }, { text, hash: keccak256(toBytes(text)), sha256: sha256(text), attempt, receivedAt: ARRIVED, key: KEY }, folder);
+  const leave = (attempt: string) => ({
+    leave: `${attempt} won it on the Lean check, but the file that passed is not saved on this machine, so the command does not run and nothing is submitted. Deliver it with ${cli("submit-proof 40 --file <the same file> --wait")} from wherever the file is.`,
+  });
 
-  it("gives run the file the Lean check passed, read from the check's list, since the brain lists none after the hire", async () => {
+  it("gives run the saved file whose keccak256 is the pass's on the Lean check's list, since the brain lists none after the hire", async () => {
     const folder = dir();
-    saveAttempt(solver.address, TESTNET, { task: "40", board: BOARD, chainId: TESTNET.chainId, checker: CHECK }, { text: PROOF, hash, sha256: sha256(PROOF), attempt: 3, receivedAt: ARRIVED, key: KEY }, folder);
+    save(folder, other, 2);
+    save(folder, PROOF, 3);
+    const { chain } = fakeChain({ task: { status: Status.Hired, model: workerId(solver.address) } });
+    const check = fakeCheck(() => json({}, 500), { list: [[view(other, { attempt: 2, status: "rejected" }), view(PROOF, { status: "accepted", proofSha256: "0".repeat(64) })]] });
+    expect(await savedProof(TESTNET, solver.address, { log: vi.fn(), task: chain.task, fetcher: check.fetcher, dir: folder })(hired)).toBe(PROOF);
+    expect(check.calls).toHaveBeenCalledWith(LIST, expect.anything());
+  });
+
+  it("leaves a task won by an attempt whose file is not saved here, running no command and submitting nothing", async () => {
+    const { chain } = fakeChain({ task: { status: Status.Hired, model: workerId(solver.address) } });
+    const passed = fakeCheck(() => json({}, 500), { list: [[view(PROOF, { status: "accepted" })]] });
+    const run = (folder: string, fetcher = passed.fetcher) => savedProof(TESTNET, solver.address, { log: vi.fn(), task: chain.task, fetcher, dir: folder })(hired);
+    expect(await run(dir())).toEqual(leave("this worker's attempt 3"));
+    const elsewhere = dir();
+    save(elsewhere, other, 2);
+    expect(await run(elsewhere)).toEqual(leave("this worker's attempt 3"));
+    // The list names no pass of this account's, which only a pruned list or a hire by another rule would show: still nothing runs.
+    const theirs = fakeCheck(() => json({}, 500), { list: [[view(PROOF, { status: "accepted", solver: OTHER.toLowerCase() })]] });
+    expect(await run(elsewhere, theirs.fetcher)).toEqual(leave("this worker"));
+    await expect(run(elsewhere, fakeCheck(() => json({}, 500), { list: [new Response("down", { status: 503 })] }).fetcher)).rejects.toThrow("the Lean check's list of attempts could not be read (503 from");
+  });
+
+  it("runs the command for a plain task with no attempt saved, as before", async () => {
+    const { chain } = fakeChain({ task: { status: Status.Hired, model: workerId(solver.address), statementHash: NO_HASH } });
+    const check = fakeCheck(() => json({}, 500));
+    expect(await savedProof(TESTNET, solver.address, { log: vi.fn(), task: chain.task, fetcher: check.fetcher, dir: dir() })(hired)).toBeUndefined();
+    expect(check.calls).not.toHaveBeenCalled();
+  });
+});
+
+describe("submit-proof --wait with a passing file sent from another machine", () => {
+  const hash = keccak256(toBytes(PROOF));
+  const hiredToMe = { status: Status.Hired, model: workerId(solver.address) };
+
+  it("delivers it once the task is hired to this account, when its keccak256 is the pass's on the Lean check's list", async () => {
+    const { chain } = fakeChain({ task: hiredToMe, afterSubmit: [{ status: Status.Paid }] });
     const check = fakeCheck(() => json({}, 500), { list: [[view(PROOF, { status: "accepted" })]] });
     const log: Log = vi.fn();
-    expect(await savedProof(TESTNET, solver.address, { log, fetcher: check.fetcher, dir: folder })(hired)).toBe(PROOF);
-    expect(check.calls).toHaveBeenCalledWith(LIST, expect.anything());
+    const opts = options(log, { wait: true, fetcher: check.fetcher });
+    expect(await submitProof(TESTNET, chain, opts)).toBe(true);
+    expect(printed(log)[0]).toBe("Task 40 is hired, not open, so it takes no attempts. This file is the one the Lean check passed for this account, attempt 3, so it is followed and nothing is sent.");
+    expect(followed(log)).toEqual([
+      `hired: BrainChain hired this account for task 40, for attempt 3. Delivering its file exactly as it was sent, ${Buffer.byteLength(PROOF)} bytes...`,
+      `  sent ${TX}`,
+      `delivered: ${TX}. BrainChain grades it by the Lean check's verdict next.`,
+      "paid: 0.975 tUSDG for task 40.",
+    ]);
+    expect(chain.publish).toHaveBeenCalledExactlyOnceWith(40n, PROOF);
+    expect(chain.submit).toHaveBeenCalledTimes(1);
+    expect(chain.submit.mock.calls[0]!.slice(0, 2)).toEqual([40n, hash]);
+    expect(check.calls.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+  });
 
-    const none = fakeCheck(() => json({}, 500), { list: [[view(PROOF, { status: "rejected" })]] });
-    expect(await savedProof(TESTNET, solver.address, { log, fetcher: none.fetcher, dir: folder })(hired)).toBeUndefined();
-    expect(printed(log)).toEqual(["task 40: the Lean check names no accepted attempt of this worker's that is saved here, so the command does the task"]);
+  it("says --wait delivers it, and refuses a file that is not the pass's or a list it cannot read", async () => {
+    const pass = fakeCheck(() => json({}, 500), { list: [[view(PROOF, { status: "accepted" })]] });
+    await expect(submitProof(TESTNET, fakeChain({ task: hiredToMe }).chain, options(vi.fn(), { fetcher: pass.fetcher }))).rejects.toThrow(
+      "Task 40 is hired, not open, so it takes no attempts. This file is the one the Lean check passed for this account, attempt 3: --wait delivers it.",
+    );
+    const another = "import Mathlib\n\ntheorem OMA.solution : True := trivial\n";
+    const cases: [ReturnType<typeof fakeCheck>, string][] = [
+      [fakeCheck(() => json({}, 500), { list: [[view(another, { status: "accepted" })]] }), "This file is not the one the Lean check passed for this account, so it cannot be delivered for it."],
+      [fakeCheck(() => json({}, 500), { list: [[view(PROOF, { status: "accepted", solver: OTHER.toLowerCase() })]] }), "This file is not the one the Lean check passed for this account"],
+      [fakeCheck(() => json({}, 500), { list: [new Response("down", { status: 503 })] }), "The Lean check's list, which says whether this file is the one that passed, could not be read (503 from"],
+    ];
+    for (const [check, said] of cases) {
+      const { chain } = fakeChain({ task: hiredToMe });
+      await expect(submitProof(TESTNET, chain, options(vi.fn(), { wait: true, fetcher: check.fetcher })), said).rejects.toThrow(said);
+      expect(chain.submit).not.toHaveBeenCalled();
+    }
+    const theirs = fakeCheck(() => json({}, 500), { list: [[view(PROOF, { status: "accepted" })]] });
+    await expect(submitProof(TESTNET, fakeChain({ task: { status: Status.Hired, model: workerId(OTHER) } }).chain, options(vi.fn(), { wait: true, fetcher: theirs.fetcher }))).rejects.toThrow(/^Task 40 is hired, not open, so it takes no attempts\.$/);
+    expect(theirs.calls).not.toHaveBeenCalled();
   });
 });

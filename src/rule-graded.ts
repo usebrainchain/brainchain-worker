@@ -12,7 +12,6 @@ import { leanBlockOf, rulesProblem, statementHashOf, type LeanTask } from "./lea
 import type { Network } from "./network.js";
 import {
   attemptMessage,
-  chooseAttempt,
   LEAN_HOLD_SEC,
   RULES_HOLD_SEC,
   RULES_STAGES,
@@ -20,7 +19,6 @@ import {
   submitOnce,
   WAIT_MS,
   type BoardTask,
-  type ListedAttempt,
   type ProofChain,
   type SubmitOptions,
 } from "./proof.js";
@@ -167,13 +165,38 @@ async function checkedAttempt(network: Network, task: bigint, sent: SavedAttempt
   return checked;
 }
 
-/** The Lean check's list as the brain's list reads, so `chooseAttempt` picks from it the same way. */
-export const listedOf = (checked: readonly CheckedAttempt[]): ListedAttempt[] =>
-  checked.map((a) => ({ attempt: a.attempt, solver: a.solver, sha256: a.proofSha256, receivedAt: a.arrivedAt, state: a.status }));
-
 const unix = (iso: string) => Math.floor(Date.parse(iso) / 1000);
 const sameAddress = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const trimmed = (text: string) => printable(text).replace(/\.$/, "");
+
+/** The task's pass when this account sent it: the first attempt the Lean check passed, the one its verdict is signed for. */
+export function ownPass(checked: readonly CheckedAttempt[], account: Address): CheckedAttempt | undefined {
+  const [pass] = checked.filter((a) => a.status === "accepted").sort((a, b) => a.attempt - b.attempt);
+  return pass && sameAddress(pass.solver, account) ? pass : undefined;
+}
+
+/** Of these attempts, the one whose file is the pass's, by the keccak256 the Lean check's list gives it: the only file the board pays. */
+const fileOf = (pass: CheckedAttempt | undefined, attempts: readonly SavedAttempt[]) => (pass ? attempts.find((a) => a.hash === pass.proofKeccak.toLowerCase()) : undefined);
+
+/**
+ * For `run` on a rule-graded task it was hired for: the saved file that passed the Lean check, or the task left alone
+ * with one line when that file is not on this machine. Any other result spends the task, and the board cannot pay it.
+ */
+export async function passedFile(network: Network, account: Address, task: bigint, saved: readonly SavedAttempt[], fetcher: typeof fetch = fetch): Promise<string | { leave: string }> {
+  const checked = await checkedAttempts(network, task, fetcher).catch((error: unknown) => {
+    throw new Error(`the Lean check's list of attempts could not be read (${trimmed(reason(error))}), so which file passed is not known yet`);
+  });
+  const pass = ownPass(checked, account);
+  const file = fileOf(pass, saved);
+  if (file === undefined) {
+    const won = pass ? `this worker's attempt ${pass.attempt} won it on the Lean check` : "this worker won it on the Lean check";
+    return {
+      leave: `${won}, but the file that passed is not saved on this machine, so the command does not run and nothing is submitted. Deliver it with ${cli(`submit-proof ${task} --file <the same file> --wait`)} from wherever the file is.`,
+    };
+  }
+  if (keccak256(toBytes(file.text)) !== file.hash) throw new PermanentError(`The saved proof attempt ${file.attempt} does not match the hash it was sent with`);
+  return file.text;
+}
 
 /** The rejection's reason, as the verdict gives it. */
 function verdictReason(a: CheckedAttempt): string | undefined {
@@ -255,15 +278,28 @@ export async function submitRuleGraded(network: Network, chain: ProofChain, opti
 
   const closes = t.deadline - RULE_CLOSES_SEC;
   if (t.status !== Status.Open || now >= closes) {
-    const before = savedAttempt(network, account, task, hash, dir, log);
     const why =
       t.status !== Status.Open
         ? `Task ${task} is ${statusName(t.status)}, not open, so it takes no attempts.`
         : `Task ${task} takes no more attempts: on a rule-graded task they close 50 minutes before its deadline, ${when(t.deadline)}, so a check, the hire and the delivery fit before it.`;
-    if (before === undefined || options.dry) throw new Error(why);
-    if (!options.wait) throw new Error(`${why} This file is attempt ${before.attempt}, saved here: --wait follows it, and delivers it if BrainChain hired this account for it.`);
-    log(`${why} This file is attempt ${before.attempt}, sent before and saved here, so it is followed and nothing is sent.`);
-    return follow(before);
+    if (options.dry) throw new Error(why);
+    const before = savedAttempt(network, account, task, hash, dir, log);
+    if (before !== undefined) {
+      if (!options.wait) throw new Error(`${why} This file is attempt ${before.attempt}, saved here: --wait follows it, and delivers it if BrainChain hired this account for it.`);
+      log(`${why} This file is attempt ${before.attempt}, sent before and saved here, so it is followed and nothing is sent.`);
+      return follow(before);
+    }
+    // A file sent from another machine is not saved here, and the Lean check's list says whether it is the one that won.
+    if (t.model.toLowerCase() !== workerId(account)) throw new Error(why);
+    const checked = await checkedAttempts(network, task, fetcher).catch((error: unknown) => {
+      throw new Error(`${why} The Lean check's list, which says whether this file is the one that passed, could not be read (${trimmed(reason(error))}). Run the command again shortly.`);
+    });
+    const pass = ownPass(checked, account);
+    if (pass === undefined || pass.proofKeccak.toLowerCase() !== hash) throw new Error(`${why} This file is not the one the Lean check passed for this account, so it cannot be delivered for it.`);
+    const passed: SavedAttempt = { text, hash, sha256, attempt: pass.attempt, receivedAt: unix(pass.arrivedAt) };
+    if (!options.wait) throw new Error(`${why} This file is the one the Lean check passed for this account, attempt ${pass.attempt}: --wait delivers it.`);
+    log(`${why} This file is the one the Lean check passed for this account, attempt ${pass.attempt}, so it is followed and nothing is sent.`);
+    return follow(passed);
   }
 
   const { lean, title } = await checkRuleGraded(network, chain, task, t);
@@ -381,16 +417,19 @@ export async function followRuleGraded(
   const ours = (t: BoardTask) => known().some((a) => a.hash === t.resultHash.toLowerCase());
 
   const deliver = async (): Promise<boolean | undefined> => {
-    const listed = await checkedAttempts(network, task, ctx.fetcher).then(listedOf, () => undefined);
-    let chosen: SavedAttempt | undefined;
+    let checked: CheckedAttempt[];
     try {
-      chosen = chooseAttempt(known(), listed, account);
+      checked = await checkedAttempts(network, task, ctx.fetcher);
     } catch (error) {
-      note(`${trimmed(reason(error))}; trying again`);
+      note(`could not read the Lean check's list, which names the file that passed (${trimmed(reason(error))}); trying again`);
       return undefined;
     }
+    const pass = ownPass(checked, account);
+    const chosen = fileOf(pass, known());
     if (chosen === undefined) {
-      log(`BrainChain hired this account for task ${task}, but the Lean check names no passed attempt of its that is saved here, so no file is delivered from here.`);
+      log(
+        `BrainChain hired this account for task ${task}, but the file that passed the Lean check${pass ? `, attempt ${pass.attempt},` : ""} is not this one or another saved here, so nothing is delivered from here.`,
+      );
       return false;
     }
     once(`hired: BrainChain hired this account for task ${task}, for attempt ${chosen.attempt}. Delivering its file exactly as it was sent, ${grouped(BigInt(toBytes(chosen.text).byteLength), 0)} bytes...`);
@@ -442,13 +481,13 @@ export async function followRuleGraded(
       return false;
     }
     if (mine.status === "superseded") {
-      const listed = await checkedAttempts(network, task, ctx.fetcher).then(listedOf, () => undefined);
-      const passed = listed && chooseAttempt(known(), listed, account);
+      const checked = await checkedAttempts(network, task, ctx.fetcher).catch(() => undefined);
+      if (checked === undefined) return undefined;
+      const passed = fileOf(ownPass(checked, account), known());
       if (passed) {
         once(`Attempt ${passed.attempt}, also this account's and saved here, passed first; it is followed instead.`);
         return true;
       }
-      if (listed === undefined) return undefined;
       log("This attempt cannot win: an earlier attempt passed first.");
       return false;
     }

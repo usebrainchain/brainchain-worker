@@ -704,7 +704,7 @@ async function run(network: Network, { key, account }: Signer, { exec, format, m
       void lowGas();
     },
     gasHelp: async () => gasHelp(network, account.address, 0n, await chain.sent()),
-    saved: savedProof(network, account.address, { log }),
+    saved: savedProof(network, account.address, { log, task: chain.task }),
   });
   // The drip pays for only a few deliveries, so the log says when the wallet is down to its last ones.
   const lowGas = async () => {

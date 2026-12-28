@@ -13,10 +13,10 @@ import { cli } from "./invoked.js";
 import { expandHome } from "./key.js";
 import { leanBlockOf, MAX_PROOF_BYTES, proofOf } from "./lean.js";
 import type { Network } from "./network.js";
-import { checkedAttempts, isRuleGraded, listedOf, submitRuleGraded } from "./rule-graded.js";
+import { isRuleGraded, passedFile, submitRuleGraded } from "./rule-graded.js";
 import { grouped, hireable, snapshot, when, type Snapshot } from "./standing.js";
 import { deliveryLock, isObject, lock, LockHeld, privateDir, readAttempts, saveAttempt, saveDelivery, stateDir, type SavedAttempt } from "./state.js";
-import { holdsSecret, loggedTitle, parseBrief, printable } from "./work.js";
+import { holdsSecret, loggedTitle, parseBrief, printable, type Saved } from "./work.js";
 
 /** Attempts close this long before a task's deadline, leaving time for a check and a delivery. */
 export const CLOSES_SEC = 1_200n;
@@ -231,19 +231,24 @@ export function chooseAttempt(saved: readonly SavedAttempt[], listed: readonly L
 
 /**
  * For `run`: the text of the proof attempt BrainChain hired this worker for, when it is saved, so the task is
- * delivered with exactly the file that was checked and not with the command.
+ * delivered with exactly the file that was checked and not with the command. A rule-graded task, which `task` reads
+ * from the board, is delivered only with the file that passed the Lean check, and left alone when it is not saved here.
  */
-export function savedProof(network: Network, account: Address, options: { log: (line: string) => void; fetcher?: typeof fetch; dir?: string }) {
+export function savedProof(
+  network: Network,
+  account: Address,
+  options: { log: (line: string) => void; task: ProofChain["task"]; fetcher?: typeof fetch; dir?: string },
+) {
   const { log } = options;
-  return async (task: HiredTask): Promise<string | undefined> => {
-    const saved = readAttempts(account, network, task.id.toString(), options.dir ?? stateDir(), (message) => log(`warning: ${message}`));
-    if (!saved || saved.board !== network.contracts.taskBoard.toLowerCase() || saved.chainId !== network.chainId || saved.attempts.length === 0) return undefined;
-    // After the hire the brain lists a rule-graded task's attempts no more; the Lean check that took them still does.
-    const ruled = saved.attempts.every((a) => a.key !== undefined);
-    const listed = await (ruled ? checkedAttempts(network, task.id, options.fetcher).then(listedOf) : listAttempts(network, task.id, options.fetcher)).catch(() => undefined);
-    const chosen = chooseAttempt(saved.attempts, listed, account);
+  return async (task: HiredTask): Promise<Saved> => {
+    const file = readAttempts(account, network, task.id.toString(), options.dir ?? stateDir(), (message) => log(`warning: ${message}`));
+    const saved = file && file.board === network.contracts.taskBoard.toLowerCase() && file.chainId === network.chainId ? file.attempts : [];
+    if (isRuleGraded(await options.task(task.id))) return passedFile(network, account, task.id, saved, options.fetcher);
+    if (saved.length === 0) return undefined;
+    const listed = await listAttempts(network, task.id, options.fetcher).catch(() => undefined);
+    const chosen = chooseAttempt(saved, listed, account);
     if (chosen === undefined) {
-      log(`task ${task.id}: ${ruled ? "the Lean check" : "the service"} names no accepted attempt of this worker's that is saved here, so the command does the task`);
+      log(`task ${task.id}: the service names no accepted attempt of this worker's that is saved here, so the command does the task`);
       return undefined;
     }
     if (keccak256(toBytes(chosen.text)) !== chosen.hash) throw new PermanentError(`The saved proof attempt ${chosen.attempt} does not match the hash it was sent with`);

@@ -484,25 +484,26 @@ describe("chooseAttempt", () => {
 
 describe("savedProof", () => {
   const hired: HiredTask = { id: 12n, deadline: NOW + 3_600n, briefURI: "", briefHash: NO_HASH };
+  const { task } = fakeChain({ task: { status: Status.Hired, model: workerId(worker.address) } });
 
   it("gives run the saved file BrainChain hired the worker for, and nothing for a task with none saved here", async () => {
     const folder = dir();
     const log: Log = vi.fn();
     const list = (attempts: ListedAttempt[] | Response) => fakeService(() => json({}), [attempts]).fetcher;
-    expect(await savedProof(TESTNET, worker.address, { log, dir: folder, fetcher: list([]) })(hired)).toBeUndefined();
+    expect(await savedProof(TESTNET, worker.address, { log, task, dir: folder, fetcher: list([]) })(hired)).toBeUndefined();
     const [a, b] = [await savedFor(" a \n", 1), await savedFor(" b \n", 2)];
     saveAttempt(worker.address, TESTNET, { task: "12", board: BOARD, chainId: TESTNET.chainId }, a, folder);
-    expect(await savedProof(TESTNET, worker.address, { log, dir: folder, fetcher: list(new Response("down", { status: 503 })) })(hired)).toBe(" a \n");
+    expect(await savedProof(TESTNET, worker.address, { log, task, dir: folder, fetcher: list(new Response("down", { status: 503 })) })(hired)).toBe(" a \n");
     saveAttempt(worker.address, TESTNET, { task: "12", board: BOARD, chainId: TESTNET.chainId }, b, folder);
-    expect(await savedProof(TESTNET, worker.address, { log, dir: folder, fetcher: list([listed("rejected", { sha256: a.sha256 }), listed("accepted", { attempt: 2, sha256: b.sha256 })]) })(hired)).toBe(" b \n");
-    await expect(savedProof(TESTNET, worker.address, { log, dir: folder, fetcher: list(new Response("down", { status: 503 })) })(hired)).rejects.toThrow("which one BrainChain hired is not known yet");
-    expect(await savedProof(TESTNET, worker.address, { log, dir: folder, fetcher: list([listed("rejected", { sha256: a.sha256 })]) })(hired)).toBeUndefined();
+    expect(await savedProof(TESTNET, worker.address, { log, task, dir: folder, fetcher: list([listed("rejected", { sha256: a.sha256 }), listed("accepted", { attempt: 2, sha256: b.sha256 })]) })(hired)).toBe(" b \n");
+    await expect(savedProof(TESTNET, worker.address, { log, task, dir: folder, fetcher: list(new Response("down", { status: 503 })) })(hired)).rejects.toThrow("which one BrainChain hired is not known yet");
+    expect(await savedProof(TESTNET, worker.address, { log, task, dir: folder, fetcher: list([listed("rejected", { sha256: a.sha256 })]) })(hired)).toBeUndefined();
     expect(printed(log)).toContain("task 12: the service names no accepted attempt of this worker's that is saved here, so the command does the task");
   });
 
   it("ignores attempts saved for another board, where task ids mean other tasks", async () => {
     const folder = dir();
     saveAttempt(worker.address, TESTNET, { task: "12", board: OTHER, chainId: TESTNET.chainId }, await savedFor("a\n", 1), folder);
-    expect(await savedProof(TESTNET, worker.address, { log: vi.fn(), dir: folder, fetcher: fakeService(() => json({})).fetcher })({ id: 12n, deadline: NOW, briefURI: "", briefHash: NO_HASH })).toBeUndefined();
+    expect(await savedProof(TESTNET, worker.address, { log: vi.fn(), task, dir: folder, fetcher: fakeService(() => json({})).fetcher })({ id: 12n, deadline: NOW, briefURI: "", briefHash: NO_HASH })).toBeUndefined();
   });
 });
