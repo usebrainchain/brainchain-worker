@@ -67,10 +67,11 @@ describe("buildCall", () => {
     expect(() => buildCall(MAINNET, ME, { target: "board", data, call: "setPaused" })).toThrow(/either --data or --call/);
   });
 
-  it("refuses what the executor never queues, and sends a self-application to join", () => {
+  it("refuses what the executor never queues or the bonds contract refuses, and sends a self-application to join", () => {
     expect(() => buildCall(MAINNET, ME, { target: "board", call: "setGuardian", args: `["${ROUTER}"]` })).toThrow(/never queued/);
     expect(() => buildCall(MAINNET, ME, { target: "treasury", call: "transfer" })).toThrow(/board, executor or registry/);
     expect(() => buildCall(MAINNET, ME, { target: "board", call: "setWorkerAllowed", args: `["${ME}", true]` })).toThrow(`run ${cli("join")}`);
+    expect(() => buildCall(MAINNET, ME, { target: "board", call: "setWorkerAllowed", args: `["${ROUTER}", true]` })).toThrow(/refuses an allow-listing for anyone but the proposer/);
     expect(buildCall(MAINNET, ME, { target: "board", call: "setWorkerAllowed", args: `["${ROUTER}", false]` }).text).toBe(`setWorkerAllowed(${ROUTER}, false)`);
   });
 
