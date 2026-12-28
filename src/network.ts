@@ -12,6 +12,8 @@ export interface Network {
   rpc: string;
   /** The BrainChain service, which keeps a worker's results and publishes each once BrainChain accepts it, or grades it for a house task. */
   service: string;
+  /** The Lean check's public address, which takes attempts at rule-graded Lean tasks (set 3.7.0) from any account. */
+  leanCheck: string;
   /** First block of the deployment, where event scans start. */
   fromBlock: bigint;
   explorer: string;
@@ -115,6 +117,9 @@ export interface Network {
   };
 }
 
+/** One Lean check serves every board that names it as the verdict signer, on either network. */
+const LEAN_CHECK = "https://lean-check.usebrainchain.com";
+
 /** BrainChain testnet, release 3.5.0. */
 export const TESTNET: Network = {
   id: "testnet",
@@ -123,6 +128,7 @@ export const TESTNET: Network = {
   chainId: 274630,
   rpc: "https://rpc.testnet.usebrainchain.com",
   service: "https://brain.testnet.usebrainchain.com",
+  leanCheck: LEAN_CHECK,
   fromBlock: 2288n,
   explorer: "https://usebrainchain.com/testnet",
   stakeSymbol: "tBRAIN",
@@ -189,6 +195,7 @@ export const MAINNET: Network = {
   chainId: 274663,
   rpc: "https://rpc.usebrainchain.com",
   service: "https://brain.usebrainchain.com",
+  leanCheck: LEAN_CHECK,
   fromBlock: 2787n,
   explorer: "https://usebrainchain.com",
   stakeSymbol: "BRAIN",
@@ -263,7 +270,13 @@ export function resolveNetwork(env: NodeJS.ProcessEnv, mainnet = MAINNET): Netwo
   // Blank counts as unset, as for BRAINCHAIN_NETWORK.
   const rpc = env.BRAINCHAIN_RPC_URL?.trim();
   const service = env.BRAINCHAIN_SERVICE_URL?.trim();
-  return { ...(name === "mainnet" ? mainnet : TESTNET), ...(rpc ? { rpc: rpcURL(rpc) } : {}), ...(service ? { service: serviceURL(service) } : {}) };
+  const leanCheck = env.BRAINCHAIN_LEAN_CHECK_URL?.trim();
+  return {
+    ...(name === "mainnet" ? mainnet : TESTNET),
+    ...(rpc ? { rpc: rpcURL(rpc) } : {}),
+    ...(service ? { service: serviceURL(service) } : {}),
+    ...(leanCheck ? { leanCheck: serviceURL(leanCheck, "BRAINCHAIN_LEAN_CHECK_URL") } : {}),
+  };
 }
 
 /** The value is never echoed: an RPC URL can hold an API key, and a mistyped one still does. */
@@ -273,12 +286,12 @@ function rpcURL(value: string): string {
   return value;
 }
 
-/** The worker signs and sends its results to the service, so only https is accepted, or plain http to a service on this machine. */
-function serviceURL(value: string): string {
+/** The worker signs and sends its results and attempts to these services, so only https is accepted, or plain http to one on this machine. */
+export function serviceURL(value: string, name = "BRAINCHAIN_SERVICE_URL"): string {
   const url = URL.canParse(value) ? new URL(value) : undefined;
   const local = url?.hostname === "localhost" || url?.hostname === "127.0.0.1";
   if (url?.protocol !== "https:" && !(url?.protocol === "http:" && local)) {
-    throw new Error("BRAINCHAIN_SERVICE_URL must be an https URL, or http on localhost or 127.0.0.1");
+    throw new Error(`${name} must be an https URL, or http on localhost or 127.0.0.1`);
   }
   return value.replace(/\/+$/, "");
 }

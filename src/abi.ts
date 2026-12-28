@@ -421,6 +421,174 @@ export const taskBoardAbi = [
   }
 ] as const;
 
+/**
+ * TaskBoard.get on set 3.7.0, whose Task adds barRaisedAfter, pausedBefore, statementHash, held and verified after the
+ * fields earlier sets return. A rule-graded task's statementHash is the statement the Lean check holds its file to.
+ */
+export const ruleGradedBoardAbi = [
+  {
+    "type": "function",
+    "name": "get",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "tuple",
+        "internalType": "struct TaskBoard.Task",
+        "components": [
+          {
+            "name": "poster",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "bounty",
+            "type": "uint128",
+            "internalType": "uint128"
+          },
+          {
+            "name": "deadline",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "status",
+            "type": "uint8",
+            "internalType": "enum TaskBoard.Status"
+          },
+          {
+            "name": "accepted",
+            "type": "bool",
+            "internalType": "bool"
+          },
+          {
+            "name": "disputed",
+            "type": "bool",
+            "internalType": "bool"
+          },
+          {
+            "name": "disputedByModel",
+            "type": "bool",
+            "internalType": "bool"
+          },
+          {
+            "name": "model",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "briefHash",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "resultHash",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "submittedAt",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "gradedAt",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "disputedAt",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "postedAt",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "payee",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "feeRecipient",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "feeBps",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "hireThresholdBps",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "gradeThresholdBps",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "ruleThresholdBps",
+            "type": "uint16",
+            "internalType": "uint16"
+          },
+          {
+            "name": "gradeWindow",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "disputeWindow",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "ruleWindow",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "barRaisedAfter",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "pausedBefore",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "statementHash",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "held",
+            "type": "bool",
+            "internalType": "bool"
+          },
+          {
+            "name": "verified",
+            "type": "bool",
+            "internalType": "bool"
+          }
+        ]
+      }
+    ],
+    "stateMutability": "view"
+  }
+] as const;
+
 export const workerStakingAbi = [
   {
     "type": "function",
