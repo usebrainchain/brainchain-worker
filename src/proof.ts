@@ -506,7 +506,9 @@ async function follow(
 
   for (;;) {
     if (stopping()) {
-      log(`Stopped waiting. The attempt stands: if it is the first the Lean check accepts, BrainChain hires this worker, and a running ${cli('run --exec "<command>"')} delivers this exact file, as this command does again with --wait.`);
+      log(
+        `Stopped waiting. The attempt stands: if it is the first the Lean check accepts, BrainChain hires this worker, and a running ${cli('run --exec "<command>"')} delivers this exact file. This command with --wait follows it again only while the task is open.`,
+      );
       return true;
     }
     let t: BoardTask;

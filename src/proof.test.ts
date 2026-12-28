@@ -8,6 +8,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it, vi, type Mock } from "vitest";
 
 import { NotWaiting, Status, workerId, type HiredTask } from "./chain.js";
+import { cli } from "./invoked.js";
 import { leanBlockOf, MAX_PROOF_BYTES, proofOf } from "./lean.js";
 import { TESTNET } from "./network.js";
 import {
@@ -459,10 +460,15 @@ describe("submitProof --wait", () => {
     }
   });
 
-  it("stops waiting on Ctrl-C and says the attempt stands", async () => {
+  it("stops waiting on Ctrl-C, says the attempt stands, and promises --wait only while the task is open", async () => {
+    const chain = fakeChain();
     const run = options({ wait: true, stopping: () => true, fetcher: fakeService(async (body) => json(await reply(body.text), 202)).fetcher });
-    expect(await submitProof(TESTNET, fakeChain(), run)).toBe(true);
-    expect(printed(run.log)).toContain("Stopped waiting. The attempt stands: if it is the first the Lean check accepts, BrainChain hires this worker");
+    expect(await submitProof(TESTNET, chain, run)).toBe(true);
+    expect(printed(run.log)).toContain(
+      `Stopped waiting. The attempt stands: if it is the first the Lean check accepts, BrainChain hires this worker, and a running ${cli('run --exec "<command>"')} delivers this exact file. This command with --wait follows it again only while the task is open.`,
+    );
+    chain.task.mockResolvedValue({ ...(await chain.task()), status: Status.Hired, model: workerId(worker.address) });
+    await expect(submitProof(TESTNET, chain, { ...run, stopping: () => false })).rejects.toThrow("Task 12 is hired, not open, so it takes no attempts.");
   });
 });
 
