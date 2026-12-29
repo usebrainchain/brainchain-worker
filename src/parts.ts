@@ -6,6 +6,8 @@ import { Status, workerId } from "./chain.js";
 import { cli } from "./invoked.js";
 import { expandHome } from "./key.js";
 import type { Network } from "./network.js";
+import { isObject } from "./state.js";
+import { printable } from "./work.js";
 
 /** As brainchain-verify's --parts reads a statement. */
 export const MAX_PARTS = 20;
@@ -102,15 +104,17 @@ export async function signPart(network: Network, chain: PartsChain, account: Pri
   return { version: 1, ...job, ...part, signature: await account.signMessage({ message: partMessage(job, part) }) };
 }
 
-const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+function readJSON(path: string): unknown {
+  const bytes = readFile(path, MAX_SIGNED_BYTES);
+  try {
+    return JSON.parse(bytes.toString("utf8"));
+  } catch {
+    throw new Error(`${path} is not JSON`);
+  }
+}
 
 function readSigned(path: string): SignedPart {
-  let value: unknown;
-  try {
-    value = JSON.parse(readFile(path, MAX_SIGNED_BYTES).toString("utf8"));
-  } catch (error) {
-    throw error instanceof SyntaxError ? new Error(`${path} is not JSON`) : error;
-  }
+  const value = readJSON(path);
   const p = isObject(value) ? value : {};
   const agent = isObject(p.agent) ? p.agent : {};
   const text = (v: unknown): v is string => typeof v === "string";
@@ -153,4 +157,54 @@ export async function nameHelpers(network: Network, chain: PartsChain, account: 
 
   const statement = { version: 1 as const, ...job, resultHash: t.resultHash, parts };
   return { ...statement, signature: await account.signMessage({ message: partsMessage(statement) }) };
+}
+
+/** The message a statement was signed over, or nothing for a value that is not one. */
+function messageOf(value: unknown): string | undefined {
+  try {
+    return partsMessage(value as PartsStatement);
+  } catch {
+    return undefined;
+  }
+}
+
+function readStatement(path: string): PartsStatement {
+  const value = readJSON(path);
+  const s = isObject(value) ? value : {};
+  const placed = typeof s.board === "string" && isAddress(s.board, { strict: false }) && typeof s.task === "string" && /^[1-9]\d{0,17}$/.test(s.task);
+  if (s.version !== 1 || !placed || typeof s.signature !== "string" || messageOf(value) === undefined) throw new Error(`${path} is not a statement, as ${cli("name-helpers")} prints one`);
+  return value as PartsStatement;
+}
+
+/**
+ * Sends a statement to the service, which checks it against the chain and keeps one per task for good, then reads it
+ * back. Returns the address it is served at. Needs no key: the statement carries its signatures.
+ */
+export async function publishParts(network: Network, path: string, fetcher: typeof fetch = fetch): Promise<{ task: string; url: string }> {
+  identityOf(network);
+  const statement = readStatement(path);
+  const { host } = new URL(network.service);
+  const response = await fetcher(`${network.service}/parts`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(statement),
+    redirect: "error",
+    signal: AbortSignal.timeout(30_000),
+  }).catch(() => {
+    throw new Error(`Could not reach the BrainChain service at ${host}. The statement may have arrived; sending the same one again is safe.`);
+  });
+  if (response.status === 404) throw new Error(`This BrainChain service does not publish statements of parts (404 from ${host}). The file is still valid, and you can share it yourself.`);
+  const body: unknown = await response.json().catch(() => undefined);
+  if (!response.ok) {
+    const said = isObject(body) && typeof body.error === "string" ? printable(body.error).slice(0, 300) : "no reason given";
+    throw new Error(`The service did not publish the statement (${response.status}): ${said}`);
+  }
+
+  const url = `${network.service}/parts/${statement.board.toLowerCase()}/${statement.task}.json`;
+  const served: unknown = await fetcher(url, { redirect: "error", signal: AbortSignal.timeout(15_000) })
+    .then((read) => (read.ok ? read.json() : undefined))
+    .catch(() => undefined);
+  if (served === undefined) throw new Error(`The service took the statement, but it could not be read back from ${url}. Sending the same one again is safe.`);
+  if (messageOf(served) !== partsMessage(statement)) throw new Error(`${url} serves another statement than the one sent`);
+  return { task: statement.task, url };
 }

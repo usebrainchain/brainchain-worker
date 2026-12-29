@@ -9,7 +9,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { Status, workerId } from "./chain.js";
 import { main, parse } from "./cli.js";
 import { MAINNET, TESTNET } from "./network.js";
-import { MAX_PARTS, nameHelpers, partMessage, partsMessage, signPart, type PartsChain, type SignedPart } from "./parts.js";
+import { MAX_PARTS, nameHelpers, partMessage, partsMessage, publishParts, signPart, type PartsChain, type SignedPart } from "./parts.js";
 
 const worker = privateKeyToAccount(`0x${"11".repeat(32)}`);
 const helper = privateKeyToAccount(`0x${"22".repeat(32)}`);
@@ -160,12 +160,75 @@ describe("name-helpers", () => {
   });
 });
 
+describe("publish-parts", () => {
+  const fixture = JSON.parse(readFileSync(new URL("./fixtures/parts-statement.json", import.meta.url), "utf8"));
+  const url = `${MAINNET.service}/parts/${MAINNET.contracts.taskBoard.toLowerCase()}/306.json`;
+  const answer = (status: number, body: unknown) => new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
+  /** Answers the POST with the first response and the read with the second. */
+  function service(sent: Response | Error, read: Response | Error = answer(200, fixture)) {
+    return vi.fn<typeof fetch>(async (_url, init) => {
+      const next = init?.method === "POST" ? sent : read;
+      if (next instanceof Error) throw next;
+      return next;
+    });
+  }
+  const kept = () => answer(200, { task: "306" });
+  const publish = (fetcher: typeof fetch, path = saved(fixture)) => publishParts(MAINNET, path, fetcher);
+
+  it("sends the statement as it was signed, reads it back and returns its address", async () => {
+    const fetcher = service(kept());
+    expect(await publish(fetcher)).toEqual({ task: "306", url });
+    expect(fetcher.mock.calls.map(([to, init]) => [to, init?.method, init?.redirect])).toEqual([
+      [`${MAINNET.service}/parts`, "POST", "error"],
+      [url, undefined, "error"],
+    ]);
+    expect(fetcher.mock.calls[0]![1]!.headers).toEqual({ "content-type": "application/json" });
+    expect(JSON.parse(fetcher.mock.calls[0]![1]!.body as string)).toEqual(fixture);
+  });
+
+  it("takes a served statement that spells its addresses in another case", async () => {
+    await expect(publish(service(kept(), answer(200, { ...fixture, worker: fixture.worker.toLowerCase() })))).resolves.toEqual({ task: "306", url });
+  });
+
+  it("refuses a file that is not a statement, and testnet, without sending anything", async () => {
+    const fetcher = service(kept());
+    const { parts: _, ...short } = fixture;
+    for (const value of [[], null, await signed(), short, { ...fixture, parts: [{}] }, { ...fixture, version: 2 }, { ...fixture, board: "../x" }, { ...fixture, task: "../306" }, { ...fixture, signature: undefined }]) {
+      await expect(publish(fetcher, file(JSON.stringify(value)))).rejects.toThrow(/is not a statement, as .*name-helpers` prints one$/);
+    }
+    await expect(publish(fetcher, file("{"))).rejects.toThrow(/is not JSON$/);
+    await expect(publishParts(TESTNET, saved(fixture), fetcher)).rejects.toThrow(/works on mainnet only/);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("gives the service's reason for a refusal, and says when the service does not publish statements", async () => {
+    const taken = service(answer(409, { error: "Task 306 already has a statement,\u001b[2J and it cannot be changed." }));
+    const refusal = await publish(taken).catch((error: Error) => error.message);
+    expect(refusal).toMatch(/^The service did not publish the statement \(409\): Task 306 already has a statement,/);
+    expect(refusal).not.toContain("\u001b");
+    expect(taken).toHaveBeenCalledTimes(1);
+    await expect(publish(service(answer(502, "<html>")))).rejects.toThrow("(502): no reason given");
+    await expect(publish(service(answer(404, { error: "Not found." })))).rejects.toThrow(/does not publish statements of parts \(404 from /);
+  });
+
+  it("does not call a statement published until it reads the same one back", async () => {
+    await expect(publish(service(new Error("timeout")))).rejects.toThrow(/may have arrived; sending the same one again is safe/);
+    for (const read of [new Error("timeout"), answer(503, {}), answer(200, "<html>")]) {
+      await expect(publish(service(kept(), read))).rejects.toThrow(`could not be read back from ${url}`);
+    }
+    for (const read of [null, { ...fixture, resultHash: zeroHash }, { ...fixture, parts: [] }]) {
+      await expect(publish(service(kept(), answer(200, read)))).rejects.toThrow(/serves another statement than the one sent$/);
+    }
+  });
+});
+
 describe("the command line", () => {
   it("takes a task with up to 20 signed parts, and says how each command is used", async () => {
     expect(parse("name-helpers", ["306", ...Array.from({ length: MAX_PARTS }, (_, i) => `${i}.json`)]).positional).toHaveLength(MAX_PARTS + 1);
-    for (const args of [["name-helpers"], ["name-helpers", "306"], ["name-helpers", "x", "a.json"], ["sign-part", "306", "--file", "a"], ["sign-part", "0", "--file", "a", "--worker", worker.address, "--agent-id", "1"]]) {
+    for (const args of [["name-helpers"], ["name-helpers", "306"], ["name-helpers", "x", "a.json"], ["publish-parts"], ["sign-part", "306", "--file", "a"], ["sign-part", "0", "--file", "a", "--worker", worker.address, "--agent-id", "1"]]) {
       await expect(main(args)).rejects.toThrow(/^Usage: /);
     }
     await expect(main(["sign-part", "306", "--file", "a", "--worker", worker.address])).rejects.toThrow("sign-part needs --agent-id");
+    await expect(main(["publish-parts", "a.json", "b.json"])).rejects.toThrow('Unexpected "b.json"');
   });
 });

@@ -16,7 +16,7 @@ import { checkToSolana, createExitChain, exit as exitToParent, moveToBase } from
 import { fund } from "./fund.js";
 import { createSolanaFunding, solanaKeypair, solanaSource } from "./solana.js";
 import { claim, createIncome } from "./claim.js";
-import { MAX_PARTS, nameHelpers, signPart, type PartsChain } from "./parts.js";
+import { MAX_PARTS, nameHelpers, publishParts, signPart, type PartsChain } from "./parts.js";
 import { createProofsChain, createSettlementWatch, MAX_MINT, mint } from "./mint.js";
 import { createProofChain, readProof, savedProof, submitProof } from "./proof.js";
 import { chainOf, resolveNetwork, rpcTransport, type Network } from "./network.js";
@@ -273,6 +273,11 @@ const COMMAND_USAGE: Record<string, string> = {
                                             signs them all beside the result the board holds, and prints the
                                             statement as JSON. brainchain-verify checks it with --parts. It
                                             changes neither the grade nor who is paid. Sends nothing. Mainnet.`,
+  "publish-parts": `  brainchain-worker publish-parts <statement>
+                                            Sends the statement name-helpers printed to BrainChain, which checks it
+                                            and serves it to anyone, then prints its address. A task has one
+                                            statement, and it cannot be changed or taken down, so read the file
+                                            first. Needs no key. Mainnet.`,
   leave: `  brainchain-worker leave                   Start unstaking (3-day cooldown).`,
   withdraw: `  brainchain-worker withdraw                Withdraw stake once the cooldown has passed.`,
 };
@@ -324,6 +329,7 @@ const EXAMPLES: Record<string, string> = {
   appeal: "brainchain-worker appeal 12",
   "sign-part": "BRAINCHAIN_NETWORK=mainnet brainchain-worker sign-part 306 --worker 0x<address> --agent-id 501 --file part.md > part.json",
   "name-helpers": "BRAINCHAIN_NETWORK=mainnet brainchain-worker name-helpers 306 part.json > statement.json",
+  "publish-parts": "BRAINCHAIN_NETWORK=mainnet brainchain-worker publish-parts statement.json",
   leave: "brainchain-worker leave",
   withdraw: "brainchain-worker withdraw",
 };
@@ -394,8 +400,9 @@ const FLAGS: Record<string, Record<string, boolean>> = {
   appeal: {},
   "sign-part": { worker: false, "agent-id": false, file: false },
   "name-helpers": {},
+  "publish-parts": {},
 };
-const POSITIONAL: Record<string, number> = { price: 1, proposal: 1, dispute: 1, appeal: 1, bond: 2, exam: 1, "submit-proof": 1, "sign-part": 1, "name-helpers": MAX_PARTS + 1 };
+const POSITIONAL: Record<string, number> = { price: 1, proposal: 1, dispute: 1, appeal: 1, bond: 2, exam: 1, "submit-proof": 1, "sign-part": 1, "name-helpers": MAX_PARTS + 1, "publish-parts": 1 };
 
 /** A command's flags; a name from argv can match what every object inherits, such as constructor. */
 const flagsOf = (command: string) => (Object.hasOwn(FLAGS, command) ? FLAGS[command] : undefined);
@@ -1283,6 +1290,13 @@ export async function main(argv: string[]): Promise<void> {
     const agentId = agentIdOf(values, command);
     const { account } = signer();
     return console.log(JSON.stringify(await signPart(network, partsChain(network, account), account, { task: BigInt(id), worker, agentId, file }), null, 2));
+  }
+  if (command === "publish-parts") {
+    const [file] = positional;
+    if (file === undefined) throw new UsageError(`Usage: ${CLI} publish-parts <statement>, such as publish-parts statement.json`);
+    const { task, url } = await publishParts(network, file);
+    console.log(`The statement for task ${task} is public at ${url}`);
+    return console.log(`Anyone can check it: npx brainchain-verify mainnet --parts ${url}`);
   }
   if (command === "dispute" || command === "appeal") {
     const id = positional[0];
