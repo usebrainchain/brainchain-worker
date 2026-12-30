@@ -81,6 +81,14 @@ describe("resolveNetwork", () => {
     expect(network).toMatchObject({ chainId: 274663, rpc: "https://rpc.example.com/v2/key", service: "https://brain.example.com" });
   });
 
+  it("sends rule-graded attempts to the public Lean check unless BRAINCHAIN_LEAN_CHECK_URL names another", () => {
+    expect(TESTNET.leanCheck).toBe("https://lean-check.usebrainchain.com");
+    expect(MAINNET.leanCheck).toBe("https://lean-check.usebrainchain.com");
+    expect(resolveNetwork({ ...mainnet, BRAINCHAIN_LEAN_CHECK_URL: " https://check.example.com// " }).leanCheck).toBe("https://check.example.com");
+    expect(resolveNetwork({ BRAINCHAIN_LEAN_CHECK_URL: "http://127.0.0.1:8790" }).leanCheck).toBe("http://127.0.0.1:8790");
+    expect(() => resolveNetwork({ BRAINCHAIN_LEAN_CHECK_URL: "http://check.example.com" })).toThrow("BRAINCHAIN_LEAN_CHECK_URL must be an https URL, or http on localhost or 127.0.0.1");
+  });
+
   it("names the networks it knows", () => {
     expect(() => resolveNetwork({ BRAINCHAIN_NETWORK: "devnet" })).toThrow('BRAINCHAIN_NETWORK must be testnet or mainnet, not "devnet"');
   });

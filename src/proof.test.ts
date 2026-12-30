@@ -8,6 +8,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it, vi, type Mock } from "vitest";
 
 import { NotWaiting, Status, workerId, type HiredTask } from "./chain.js";
+import { cli } from "./invoked.js";
 import { leanBlockOf, MAX_PROOF_BYTES, proofOf } from "./lean.js";
 import { TESTNET } from "./network.js";
 import {
@@ -91,6 +92,8 @@ function fakeChain(options: { task?: Partial<BoardTask>; brief?: string; standin
       return TX;
     }),
     resultHash: vi.fn(async () => task.resultHash),
+    landed: vi.fn(async () => true),
+    settlement: vi.fn(async () => undefined),
   } satisfies ProofChain;
   return chain;
 }
@@ -457,10 +460,15 @@ describe("submitProof --wait", () => {
     }
   });
 
-  it("stops waiting on Ctrl-C and says the attempt stands", async () => {
+  it("stops waiting on Ctrl-C, says the attempt stands, and promises --wait only while the task is open", async () => {
+    const chain = fakeChain();
     const run = options({ wait: true, stopping: () => true, fetcher: fakeService(async (body) => json(await reply(body.text), 202)).fetcher });
-    expect(await submitProof(TESTNET, fakeChain(), run)).toBe(true);
-    expect(printed(run.log)).toContain("Stopped waiting. The attempt stands: if it is the first the Lean check accepts, BrainChain hires this worker");
+    expect(await submitProof(TESTNET, chain, run)).toBe(true);
+    expect(printed(run.log)).toContain(
+      `Stopped waiting. The attempt stands: if it is the first the Lean check accepts, BrainChain hires this worker, and a running ${cli('run --exec "<command>"')} delivers this exact file. This command with --wait follows it again only while the task is open.`,
+    );
+    chain.task.mockResolvedValue({ ...(await chain.task()), status: Status.Hired, model: workerId(worker.address) });
+    await expect(submitProof(TESTNET, chain, { ...run, stopping: () => false })).rejects.toThrow("Task 12 is hired, not open, so it takes no attempts.");
   });
 });
 
@@ -482,25 +490,26 @@ describe("chooseAttempt", () => {
 
 describe("savedProof", () => {
   const hired: HiredTask = { id: 12n, deadline: NOW + 3_600n, briefURI: "", briefHash: NO_HASH };
+  const { task } = fakeChain({ task: { status: Status.Hired, model: workerId(worker.address) } });
 
   it("gives run the saved file BrainChain hired the worker for, and nothing for a task with none saved here", async () => {
     const folder = dir();
     const log: Log = vi.fn();
     const list = (attempts: ListedAttempt[] | Response) => fakeService(() => json({}), [attempts]).fetcher;
-    expect(await savedProof(TESTNET, worker.address, { log, dir: folder, fetcher: list([]) })(hired)).toBeUndefined();
+    expect(await savedProof(TESTNET, worker.address, { log, task, dir: folder, fetcher: list([]) })(hired)).toBeUndefined();
     const [a, b] = [await savedFor(" a \n", 1), await savedFor(" b \n", 2)];
     saveAttempt(worker.address, TESTNET, { task: "12", board: BOARD, chainId: TESTNET.chainId }, a, folder);
-    expect(await savedProof(TESTNET, worker.address, { log, dir: folder, fetcher: list(new Response("down", { status: 503 })) })(hired)).toBe(" a \n");
+    expect(await savedProof(TESTNET, worker.address, { log, task, dir: folder, fetcher: list(new Response("down", { status: 503 })) })(hired)).toBe(" a \n");
     saveAttempt(worker.address, TESTNET, { task: "12", board: BOARD, chainId: TESTNET.chainId }, b, folder);
-    expect(await savedProof(TESTNET, worker.address, { log, dir: folder, fetcher: list([listed("rejected", { sha256: a.sha256 }), listed("accepted", { attempt: 2, sha256: b.sha256 })]) })(hired)).toBe(" b \n");
-    await expect(savedProof(TESTNET, worker.address, { log, dir: folder, fetcher: list(new Response("down", { status: 503 })) })(hired)).rejects.toThrow("which one BrainChain hired is not known yet");
-    expect(await savedProof(TESTNET, worker.address, { log, dir: folder, fetcher: list([listed("rejected", { sha256: a.sha256 })]) })(hired)).toBeUndefined();
+    expect(await savedProof(TESTNET, worker.address, { log, task, dir: folder, fetcher: list([listed("rejected", { sha256: a.sha256 }), listed("accepted", { attempt: 2, sha256: b.sha256 })]) })(hired)).toBe(" b \n");
+    await expect(savedProof(TESTNET, worker.address, { log, task, dir: folder, fetcher: list(new Response("down", { status: 503 })) })(hired)).rejects.toThrow("which one BrainChain hired is not known yet");
+    expect(await savedProof(TESTNET, worker.address, { log, task, dir: folder, fetcher: list([listed("rejected", { sha256: a.sha256 })]) })(hired)).toBeUndefined();
     expect(printed(log)).toContain("task 12: the service names no accepted attempt of this worker's that is saved here, so the command does the task");
   });
 
   it("ignores attempts saved for another board, where task ids mean other tasks", async () => {
     const folder = dir();
     saveAttempt(worker.address, TESTNET, { task: "12", board: OTHER, chainId: TESTNET.chainId }, await savedFor("a\n", 1), folder);
-    expect(await savedProof(TESTNET, worker.address, { log: vi.fn(), dir: folder, fetcher: fakeService(() => json({})).fetcher })({ id: 12n, deadline: NOW, briefURI: "", briefHash: NO_HASH })).toBeUndefined();
+    expect(await savedProof(TESTNET, worker.address, { log: vi.fn(), task, dir: folder, fetcher: fakeService(() => json({})).fetcher })({ id: 12n, deadline: NOW, briefURI: "", briefHash: NO_HASH })).toBeUndefined();
   });
 });

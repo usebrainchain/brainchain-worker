@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { MAINNET, TESTNET } from "./network.js";
-import { fileStore, forgetSitting, lock, openStore, privateDir, readAttempts, readSittings, readWatched, saveAttempt, saveSitting, saveWork, writeWatched, type SavedAttempt, type SavedSitting } from "./state.js";
+import { fileStore, forgetSitting, lock, openStore, privateDir, readAttempts, readSittings, readWatched, saveAttempt, saveDelivery, saveSitting, saveWork, writeWatched, type SavedAttempt, type SavedSitting } from "./state.js";
 
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
@@ -529,5 +529,31 @@ describe("saveAttempt", () => {
       expect(warn).toHaveBeenCalledWith(expect.stringContaining("could not be read as saved proof attempts, so it was moved to"));
       expect(readAttempts(ADDRESS, TESTNET, "12", folder)!.attempts).toEqual([attempt(2, "b")]);
     }
+  });
+});
+
+describe("saveAttempt on a rule-graded task", () => {
+  const ADDRESS = "0x00000000000000000000000000000000000000C1";
+  const to = { task: "40", board: BOARD, chainId: TESTNET.chainId, checker: "https://lean-check.usebrainchain.com" };
+  const attempt = (n: number): SavedAttempt => ({ text: `import Mathlib\ntheorem t${n} : True := trivial\n`, hash: `0x${String(n).repeat(64)}`, sha256: String(n).repeat(64), attempt: n, receivedAt: 1_800_000_000 + n, key: "0123456789abcdef".repeat(2) });
+
+  it("keeps the Lean check's key in place of a receipt, and the delivery once one is sent", () => {
+    const folder = dir();
+    saveAttempt(ADDRESS, TESTNET, to, attempt(3), folder);
+    saveDelivery(ADDRESS, TESTNET, "40", `0x${"fe".repeat(32)}`, folder);
+    saveAttempt(ADDRESS, TESTNET, to, attempt(5), folder);
+    const saved = readAttempts(ADDRESS, TESTNET, "40", folder)!;
+    expect(saved).toMatchObject({ checker: to.checker, attempts: [attempt(3), attempt(5)], delivery: { tx: `0x${"fe".repeat(32)}` } });
+    expect(Number.isSafeInteger(saved.delivery!.at)).toBe(true);
+  });
+
+  it("sets aside a saved attempt with neither a receipt nor a key, as one it cannot read", () => {
+    const folder = dir();
+    const file = saveAttempt(ADDRESS, TESTNET, to, attempt(3), folder);
+    const { key: _key, ...bare } = attempt(3);
+    writeFileSync(file, JSON.stringify({ ...to, attempts: [bare] }));
+    const warn = vi.fn();
+    expect(readAttempts(ADDRESS, TESTNET, "40", folder, warn)).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 });

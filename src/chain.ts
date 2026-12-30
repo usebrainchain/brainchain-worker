@@ -9,6 +9,7 @@ import {
   ContractFunctionZeroDataError,
   createPublicClient,
   createWalletClient,
+  decodeFunctionResult,
   encodeAbiParameters,
   encodeFunctionData,
   hexToBytes,
@@ -18,6 +19,7 @@ import {
   parseAbi,
   parseEventLogs,
   RpcRequestError,
+  size,
   slice,
   TimeoutError,
   toBytes,
@@ -28,7 +30,7 @@ import {
   type PublicClient,
 } from "viem";
 
-import { decisionLogAbi, erc20Errors, taskBoardAbi, transferErrors, workerStakingAbi } from "./abi.js";
+import { decisionLogAbi, erc20Errors, ruleGradedBoardAbi, taskBoardAbi, transferErrors, workerStakingAbi } from "./abi.js";
 import { cli } from "./invoked.js";
 import { chainOf, parentChainOf, rpcTransport, type Network } from "./network.js";
 import { memoryStore, type Store } from "./state.js";
@@ -98,6 +100,8 @@ export interface Flight {
 }
 
 const LOG_RANGE = 50_000n;
+/** A set 3.7.0 board's Task is 28 words long; earlier boards return the first 23 of them. */
+const RULE_GRADED_TASK_BYTES = 28 * 32;
 const MAX_BRIEF_BYTES = 256 * 1024;
 /** What the service answers, with its own JSON error, when it will never take this result. */
 const REFUSED = [400, 403, 409, 413];
@@ -577,8 +581,15 @@ export function createChain(network: Network, account: PrivateKeyAccount, store:
     minStake: () => client.readContract({ address: staking, abi: workerStakingAbi, functionName: "minStake" }),
     held: () => client.readContract({ address: staking, abi: workerStakingAbi, functionName: "held", args: [account.address] }),
     allowed: () => client.readContract({ ...board, functionName: "workerAllowed", args: [account.address] }),
-    /** A task as the board holds it; a task that was never posted reads as all zeros. */
-    task: (task: bigint) => client.readContract({ ...board, functionName: "get", args: [task] }),
+    /**
+     * A task as the board holds it; a task that was never posted reads as all zeros. A set 3.7.0 board also gives the
+     * statement hash, zero but on a rule-graded task; earlier boards have none to give.
+     */
+    async task(task: bigint) {
+      const { data = "0x" } = await client.call({ to: taskBoard, data: encodeFunctionData({ ...board, functionName: "get", args: [task] }) });
+      if (size(data) >= RULE_GRADED_TASK_BYTES) return decodeFunctionResult({ abi: ruleGradedBoardAbi, functionName: "get", data });
+      return decodeFunctionResult({ ...board, functionName: "get", data });
+    },
     briefURI: async (task: bigint) => briefURI(task, await client.getBlockNumber()),
     /** The key DecisionLog names as BrainChain's brain, which signs the service's receipts. */
     brain: () => client.readContract({ address: network.contracts.log, abi: decisionLogAbi, functionName: "brain" }),

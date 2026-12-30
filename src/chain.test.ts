@@ -23,7 +23,7 @@ import {
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
-import { taskBoardAbi, workerStakingAbi } from "./abi.js";
+import { ruleGradedBoardAbi, taskBoardAbi, workerStakingAbi } from "./abi.js";
 import { appealAbi, createChain, declaredBuild, erc20Abi, faucetReopens, fetchBrief, NotWaiting, PermanentError, pinnedGet, reason, requireChainId, resultMessage, Status, submitFailure, unhealthy, workerId, type BriefGet } from "./chain.js";
 import { cli } from "./invoked.js";
 import { MAINNET, resolveNetwork, TESTNET } from "./network.js";
@@ -334,6 +334,29 @@ describe("record", () => {
       ]);
       status = Status.Paid;
       expect(await chain.record()).toMatchObject({ paid: 1, inFlight: [] });
+    } finally {
+      rpc.close();
+    }
+  });
+});
+
+describe("task", () => {
+  const account = privateKeyToAccount(`0x${"4f".repeat(32)}`);
+  const fields = { poster: account.address, bounty: 1_000_000n, deadline: 2_000_000_000n, status: Status.Open, accepted: false, disputed: false, disputedByModel: false, model: ZERO, briefHash, resultHash: ZERO, submittedAt: 0n, gradedAt: 0n, disputedAt: 0n, postedAt: 1n, payee: account.address, feeRecipient: account.address, feeBps: 300, hireThresholdBps: 1500, gradeThresholdBps: 8000, ruleThresholdBps: 8000, gradeWindow: 3600n, disputeWindow: 3600n, ruleWindow: 21600n } as const;
+
+  it("reads the statement hash a set 3.7.0 board pins for a rule-graded task, and none from an earlier board", async () => {
+    const statementHash = keccak256(toBytes('{"commit":"4bd7b5d7e8f3c9a1b2c3d4e5f60718293a4b5c6d","decl":"Erdos1.erdos_1","kind":"proof"}'));
+    let answer: Hex = "0x";
+    const rpc = await mockRpc((request) => (request.method === "eth_chainId" ? "0x430c6" : request.method === "eth_call" ? answer : "0x"));
+    try {
+      const chain = createChain({ ...TESTNET, rpc: rpc.url }, account);
+      answer = encodeFunctionResult({ abi: ruleGradedBoardAbi, functionName: "get", result: { ...fields, barRaisedAfter: 0n, pausedBefore: 0n, statementHash, held: false, verified: true } });
+      expect(await chain.task(12n)).toMatchObject({ ...fields, statementHash, verified: true });
+      expect(await chain.resultHash(12n)).toBe(ZERO);
+      answer = encodeFunctionResult({ abi: taskBoardAbi, functionName: "get", result: fields });
+      const earlier = await chain.task(12n);
+      expect(earlier).toMatchObject(fields);
+      expect(earlier).not.toHaveProperty("statementHash");
     } finally {
       rpc.close();
     }

@@ -1,5 +1,7 @@
 // What BrainChain's brain reads in a Lean task, as release 19 has it: the `lean check` block that makes a brief one,
 // the Lean file a result delivers, and the most that file may hold.
+import { keccak256, toBytes, type Hex } from "viem";
+
 import { isObject } from "./state.js";
 
 /** The most the service takes for a Lean file, sent as an attempt or delivered as a Lean task's result. */
@@ -41,4 +43,32 @@ export function leanBlockOf(brief: string): LeanTask | string | undefined {
   if (typeof commit !== "string" || !/^[0-9a-f]{40}$/.test(commit)) return "the lean check block's commit is not a full commit hash";
   if (typeof kind !== "string" || !KINDS.includes(kind)) return `the lean check block's kind is not one of ${KINDS.join(", ")}`;
   return { decl, commit, kind: kind as LeanTask["kind"] };
+}
+
+/**
+ * The statement a rule-graded task is held to (TaskBoard.postRuleGraded, set 3.7.0): keccak256 of the brief's block as
+ * canonical JSON, {"commit","decl","kind"} with its keys in that order, as the brain posts it and the Lean check reads it.
+ */
+export const statementHashOf = ({ commit, decl, kind }: LeanTask): Hex => keccak256(toBytes(JSON.stringify({ commit, decl, kind })));
+
+/**
+ * Control characters other than line breaks, and format, private-use and surrogate code points, which the check's rules
+ * refuse anywhere. It refuses unassigned code points too, by a Unicode version that may not be Node's, so those are its to find.
+ */
+const INVISIBLE = /(?![\n\r])[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/u;
+
+/**
+ * Why the Lean check's rules refuse a file before Lean runs, as far as they can be read without Lean's own lexer, or
+ * undefined when none of these does. The check reads the file as it is, so a fence around it is refused too. The rest
+ * of the rules, such as sorry, axioms, string literals and the form of the claim, are for the public check to read.
+ */
+export function rulesProblem(text: string): string | undefined {
+  if (proofOf(text) !== text) return "it is one fenced code block, and the Lean check reads the file exactly as it is, fence and all";
+  if (text.startsWith("\uFEFF")) return "it starts with a byte order mark, and must start with the import of the upstream module";
+  if (!text.startsWith("import ")) return "it must start with the import of the upstream module, with nothing before it";
+  const hit = INVISIBLE.exec(text);
+  if (!hit) return undefined;
+  const line = text.slice(0, hit.index).split("\n").length;
+  const shown = hit[0] === "\t" ? "a tab" : `U+${hit[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}`;
+  return `line ${line} holds ${shown}, and the rules refuse control and invisible characters other than line breaks`;
 }

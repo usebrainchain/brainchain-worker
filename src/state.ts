@@ -227,7 +227,7 @@ export function forgetSitting(address: string, network: Network, sitting: Pick<S
   rmSync(sittingFile(address, network, sitting, dir), { force: true });
 }
 
-/** A Lean proof attempt this worker sent to an open Lean task, as the service received it. */
+/** A Lean proof attempt this worker sent to an open Lean task, as the service or the Lean check received it. */
 export interface SavedAttempt {
   /** The file exactly as it was sent: what the worker delivers if BrainChain hires it for this attempt. */
   text: string;
@@ -239,7 +239,10 @@ export interface SavedAttempt {
   attempt: number;
   /** Unix seconds. */
   receivedAt: number;
-  receipt: { message: string; signature: Hex };
+  /** On a plain Lean task: the receipt the brain key signed. */
+  receipt?: { message: string; signature: Hex };
+  /** On a rule-graded task: the key the Lean check's receipt gave, which reads the attempt's verdict and why. */
+  key?: string;
 }
 
 /** The attempts a worker sent to one task. It may have several waiting for a check, and any of them can win. */
@@ -248,20 +251,31 @@ export interface SavedAttempts {
   /** The task board, lowercase: task ids restart with each board. */
   board: string;
   chainId: number;
+  /** On a rule-graded task: the Lean check the attempts went to, which lists them. */
+  checker?: string;
   attempts: SavedAttempt[];
+  /** The submit sent to deliver one of them, waited on before another is sent. */
+  delivery?: { tx: Hex; at: number };
 }
 
 const attemptsFile = (address: string, network: Network, task: string, dir: string) => join(dir, `${address}.${network.id}.lean.${task}.json`);
 
+/** The lock a delivery of a saved attempt holds, so `run` and `submit-proof --wait` never both submit one. */
+export const deliveryLock = (address: string, network: Network, task: string, dir = stateDir()) => join(dir, `${address}.${network.id}.lean.${task}.lock`);
+
 function isAttempt(value: unknown): value is SavedAttempt {
   if (!isObject(value) || typeof value.text !== "string" || !isHash(value.hash) || typeof value.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(value.sha256)) return false;
   if (!isCount(value.attempt) || value.attempt === 0 || !isCount(value.receivedAt)) return false;
-  const { receipt } = value;
+  const { receipt, key } = value;
+  if (receipt === undefined) return typeof key === "string" && /^[0-9a-f]{32}$/.test(key);
   return isObject(receipt) && typeof receipt.message === "string" && typeof receipt.signature === "string" && /^0x[0-9a-fA-F]{130}$/.test(receipt.signature);
 }
 
 function isAttempts(value: unknown): value is SavedAttempts {
   if (!isObject(value) || typeof value.task !== "string" || !/^\d+$/.test(value.task) || typeof value.board !== "string" || !isCount(value.chainId)) return false;
+  if (value.checker !== undefined && typeof value.checker !== "string") return false;
+  const { delivery } = value;
+  if (delivery !== undefined && !(isObject(delivery) && isHash(delivery.tx) && isCount(delivery.at))) return false;
   return Array.isArray(value.attempts) && value.attempts.every(isAttempt);
 }
 
@@ -294,7 +308,7 @@ export function readAttempts(address: string, network: Network, task: string, di
  * service gives a new place only when it could not decide the first. Attempts kept for another board are copied
  * aside first. Returns the file.
  */
-export function saveAttempt(address: string, network: Network, to: Omit<SavedAttempts, "attempts">, attempt: SavedAttempt, dir = stateDir(), warn: (message: string) => void = console.warn): string {
+export function saveAttempt(address: string, network: Network, to: Omit<SavedAttempts, "attempts" | "delivery">, attempt: SavedAttempt, dir = stateDir(), warn: (message: string) => void = console.warn): string {
   const file = attemptsFile(address, network, to.task, dir);
   const board = to.board.toLowerCase();
   const saved = readAttempts(address, network, to.task, dir, warn);
@@ -305,8 +319,16 @@ export function saveAttempt(address: string, network: Network, to: Omit<SavedAtt
   }
   const kept = same ? saved.attempts.filter((a) => a.sha256 !== attempt.sha256) : [];
   const attempts = [...kept, attempt].sort((a, b) => a.attempt - b.attempt);
-  writeAtomic(file, JSON.stringify({ task: to.task, board, chainId: to.chainId, attempts } satisfies SavedAttempts));
+  const delivery = same ? saved.delivery : undefined;
+  writeAtomic(file, JSON.stringify({ task: to.task, board, chainId: to.chainId, ...(to.checker ? { checker: to.checker } : {}), attempts, ...(delivery ? { delivery } : {}) } satisfies SavedAttempts));
   return file;
+}
+
+/** Records the submit sent to deliver one of a task's saved attempts, before its receipt is waited for. */
+export function saveDelivery(address: string, network: Network, task: string, tx: Hex, dir = stateDir()): void {
+  const saved = readAttempts(address, network, task, dir);
+  if (!saved) return;
+  writeAtomic(attemptsFile(address, network, task, dir), JSON.stringify({ ...saved, delivery: { tx, at: Math.floor(Date.now() / 1000) } } satisfies SavedAttempts));
 }
 
 const empty = (board: string): State => ({ board: board.toLowerCase(), tasks: {}, done: [] });
@@ -494,8 +516,11 @@ function isHeld(file: string, { pid, space }: ReturnType<typeof holderOf>, watch
   return touchedAt(file) !== touched;
 }
 
+/** A lock another live run holds. */
+export class LockHeld extends Error {}
+
 const held = (pid: number, space: string | undefined, file: string) =>
-  new Error(
+  new LockHeld(
     `Another run (pid ${pid}${space === undefined || space === pidSpace() ? "" : " in another container or PID namespace"}) is already working for this worker. ` +
       `Stop it before starting another; ${file} holds its lock.`,
   );
@@ -565,6 +590,7 @@ export function lock(file: string, lost: () => void = () => process.exit(1), wat
   beat.unref();
   const release = () => {
     clearInterval(beat);
+    process.removeListener("exit", release);
     if (readIfThere(file) === mine) rmSync(file, { force: true });
   };
   process.once("exit", release);

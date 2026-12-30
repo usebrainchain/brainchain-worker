@@ -2,30 +2,32 @@
 // Lean file signed with the worker's key. The first attempt the Lean check accepts, in the order the service received
 // them, wins. BrainChain hires its worker by rule, and that worker uploads and submits the same file as any hired
 // worker delivers a result. The service answers each attempt with a receipt the brain key signs, naming its place.
+// A rule-graded task (set 3.7.0) takes its attempts at the Lean check instead, from any account: rule-graded.ts.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import { keccak256, recoverMessageAddress, toBytes, type Address, type Hex, type PrivateKeyAccount } from "viem";
 
-import { fetchBrief, NotWaiting, PermanentError, reason, Status, workerId, type Chain, type HiredTask, type WorkerChain } from "./chain.js";
+import { fetchBrief, NotWaiting, PermanentError, reason, Status, workerId, type Chain, type HiredTask, type Settlement, type WorkerChain } from "./chain.js";
 import { cli } from "./invoked.js";
 import { expandHome } from "./key.js";
 import { leanBlockOf, MAX_PROOF_BYTES, proofOf } from "./lean.js";
 import type { Network } from "./network.js";
+import { isRuleGraded, passedFile, submitRuleGraded } from "./rule-graded.js";
 import { grouped, hireable, snapshot, when, type Snapshot } from "./standing.js";
-import { isObject, privateDir, readAttempts, saveAttempt, stateDir, type SavedAttempt } from "./state.js";
-import { holdsSecret, loggedTitle, parseBrief, printable } from "./work.js";
+import { deliveryLock, isObject, lock, LockHeld, privateDir, readAttempts, saveAttempt, saveDelivery, stateDir, type SavedAttempt } from "./state.js";
+import { holdsSecret, loggedTitle, parseBrief, printable, type Saved } from "./work.js";
 
 /** Attempts close this long before a task's deadline, leaving time for a check and a delivery. */
 export const CLOSES_SEC = 1_200n;
 /** The most attempts one worker may have waiting for a check, however much it stakes. */
 export const MAX_SLOTS = 4;
 /** How long a rejected attempt keeps its slot after its verdict, and how long when the checker's rules refused it before Lean ran. */
-const LEAN_HOLD_SEC = 3_600;
-const RULES_HOLD_SEC = 86_400;
-const RULES_STAGES = new Set(["lint", "claim"]);
+export const LEAN_HOLD_SEC = 3_600;
+export const RULES_HOLD_SEC = 86_400;
+export const RULES_STAGES = new Set(["lint", "claim"]);
 /** How often --wait reads the attempts and the board. */
-const WAIT_MS = 20_000;
+export const WAIT_MS = 20_000;
 
 /** What the worker signs to send an attempt: the chain, the board, the task and the keccak256 of exactly the text it sends. */
 export function attemptMessage(chainId: number, board: Address, task: bigint, hash: Hex): string {
@@ -85,10 +87,13 @@ export interface BoardTask {
   model: Hex;
   briefHash: Hex;
   resultHash: Hex;
+  /** Set 3.7.0: the statement a rule-graded task is held to, zero on any other task. Earlier boards have none. */
+  statementHash?: Hex;
+  accepted?: boolean;
 }
 
 /** What submit-proof needs from the chain, the worker's key and the board. */
-export interface ProofChain extends Pick<WorkerChain, "now" | "publish" | "submit" | "resultHash"> {
+export interface ProofChain extends Pick<WorkerChain, "now" | "publish" | "submit" | "landed" | "resultHash"> {
   wallet: Pick<PrivateKeyAccount, "address" | "signMessage">;
   task(id: bigint): Promise<BoardTask>;
   briefURI(id: bigint): Promise<string>;
@@ -96,6 +101,7 @@ export interface ProofChain extends Pick<WorkerChain, "now" | "publish" | "submi
   standing(): Promise<Snapshot>;
   /** The key DecisionLog names as BrainChain's brain. */
   brain(): Promise<Address>;
+  settlement(id: bigint): Promise<Settlement | undefined>;
 }
 
 export function createProofChain(chain: Chain, wallet: PrivateKeyAccount): ProofChain {
@@ -104,11 +110,13 @@ export function createProofChain(chain: Chain, wallet: PrivateKeyAccount): Proof
     now: chain.now,
     publish: chain.publish,
     submit: chain.submit,
+    landed: chain.landed,
     resultHash: chain.resultHash,
     task: chain.task,
     briefURI: chain.briefURI,
     standing: () => snapshot(chain),
     brain: chain.brain,
+    settlement: chain.settlement,
   };
 }
 
@@ -223,15 +231,22 @@ export function chooseAttempt(saved: readonly SavedAttempt[], listed: readonly L
 
 /**
  * For `run`: the text of the proof attempt BrainChain hired this worker for, when it is saved, so the task is
- * delivered with exactly the file that was checked and not with the command.
+ * delivered with exactly the file that was checked and not with the command. A rule-graded task, which `task` reads
+ * from the board, is delivered only with the file that passed the Lean check, and left alone when it is not saved here.
  */
-export function savedProof(network: Network, account: Address, options: { log: (line: string) => void; fetcher?: typeof fetch; dir?: string }) {
+export function savedProof(
+  network: Network,
+  account: Address,
+  options: { log: (line: string) => void; task: ProofChain["task"]; fetcher?: typeof fetch; dir?: string },
+) {
   const { log } = options;
-  return async (task: HiredTask): Promise<string | undefined> => {
-    const saved = readAttempts(account, network, task.id.toString(), options.dir ?? stateDir(), (message) => log(`warning: ${message}`));
-    if (!saved || saved.board !== network.contracts.taskBoard.toLowerCase() || saved.chainId !== network.chainId || saved.attempts.length === 0) return undefined;
+  return async (task: HiredTask): Promise<Saved> => {
+    const file = readAttempts(account, network, task.id.toString(), options.dir ?? stateDir(), (message) => log(`warning: ${message}`));
+    const saved = file && file.board === network.contracts.taskBoard.toLowerCase() && file.chainId === network.chainId ? file.attempts : [];
+    if (isRuleGraded(await options.task(task.id))) return passedFile(network, account, task.id, saved, options.fetcher);
+    if (saved.length === 0) return undefined;
     const listed = await listAttempts(network, task.id, options.fetcher).catch(() => undefined);
-    const chosen = chooseAttempt(saved.attempts, listed, account);
+    const chosen = chooseAttempt(saved, listed, account);
     if (chosen === undefined) {
       log(`task ${task.id}: the service names no accepted attempt of this worker's that is saved here, so the command does the task`);
       return undefined;
@@ -242,18 +257,20 @@ export function savedProof(network: Network, account: Address, options: { log: (
 }
 
 const STATUS_NAMES = ["not posted", "open", "hired", "delivered", "graded", "disputed", "paid", "refunded", "ruled", "appealed"];
-const statusName = (status: number) => STATUS_NAMES[status] ?? `in state ${status}`;
+export const statusName = (status: number) => STATUS_NAMES[status] ?? `in state ${status}`;
 /** A board id is the worker's address, left-padded to 32 bytes. */
 const addressOf = (model: Hex) => `0x${model.slice(-40)}`;
 
+const reading = (network: Network, task: bigint) => <T>(promise: Promise<T>) =>
+  promise.catch((error: unknown) => {
+    throw new Error(`Could not read ${network.name} to check task ${task} before sending: ${reason(error).replace(/\.$/, "")}.`);
+  });
+
 /** What the chain says about a task before an attempt is sent; it throws one sentence for anything that rules the attempt out. */
-async function checkTask(network: Network, chain: ProofChain, task: bigint) {
+async function checkTask(network: Network, chain: ProofChain, task: bigint, t: BoardTask, now: bigint) {
   const account = chain.wallet.address;
-  const read = <T>(reading: Promise<T>) =>
-    reading.catch((error: unknown) => {
-      throw new Error(`Could not read ${network.name} to check task ${task} before sending: ${reason(error).replace(/\.$/, "")}.`);
-    });
-  const [t, now, standing] = await read(Promise.all([chain.task(task), chain.now(), chain.standing()]));
+  const read = reading(network, task);
+  const standing = await read(chain.standing());
   if (t.status === 0) throw new Error(`Task ${task} does not exist on ${network.name}'s task board.`);
   if (t.status !== Status.Open) throw new Error(`Task ${task} is ${statusName(t.status)}, not open, so it takes no attempts.`);
   if (t.deadline - now <= CLOSES_SEC) throw new Error(`Task ${task} takes no more attempts: they close 20 minutes before its deadline, ${when(t.deadline)}.`);
@@ -305,7 +322,9 @@ export async function submitProof(network: Network, chain: ProofChain, options: 
   const board = network.contracts.taskBoard;
   if (holdsSecret(text, options.secrets)) throw new Error("The file contains the worker's private key, so it was not sent.");
 
-  const facts = await checkTask(network, chain, task);
+  const [t, now] = await reading(network, task)(Promise.all([chain.task(task), chain.now()]));
+  if (isRuleGraded(t)) return submitRuleGraded(network, chain, options, t, now);
+  const facts = await checkTask(network, chain, task, t, now);
   const hash = keccak256(toBytes(text));
   const sha256 = proofSha256(text);
   const message = attemptMessage(network.chainId, board, task, hash);
@@ -417,6 +436,7 @@ async function follow(
   const { task, sent, log, stopping } = ctx;
   const account = chain.wallet.address;
   const id = workerId(account);
+  const submit = submitOnce(network, chain, account, ctx.dir);
   let shown: string | undefined;
   let trouble: string | undefined;
   const note = (line: string) => {
@@ -454,7 +474,7 @@ async function follow(
     log(`BrainChain hired this worker for task ${task}, for attempt ${chosen.attempt}. Delivering its file exactly as it was sent, ${grouped(BigInt(toBytes(chosen.text).byteLength), 0)} bytes...`);
     try {
       const stored = await chain.publish(task, chosen.text);
-      const tx = await chain.submit(task, stored.hash, stored.uri, (hash) => log(`  sent ${hash}`));
+      const tx = await submit(task, stored.hash, stored.uri, (hash) => log(`  sent ${hash}`));
       log(`Delivered task ${task}: ${tx}. BrainChain grades it with the Lean check next.`);
       return true;
     } catch (error) {
@@ -486,7 +506,9 @@ async function follow(
 
   for (;;) {
     if (stopping()) {
-      log(`Stopped waiting. The attempt stands: if it is the first the Lean check accepts, BrainChain hires this worker, and a running ${cli('run --exec "<command>"')} delivers this exact file, as this command does again with --wait.`);
+      log(
+        `Stopped waiting. The attempt stands: if it is the first the Lean check accepts, BrainChain hires this worker, and a running ${cli('run --exec "<command>"')} delivers this exact file. This command with --wait follows it again only while the task is open.`,
+      );
       return true;
     }
     let t: BoardTask;
@@ -540,4 +562,45 @@ async function follow(
     }
     await pause();
   }
+}
+
+/** How long a submit no receipt shows is waited for before it is taken as dropped, its nonce free again. */
+const DROPPED_SEC = 600;
+
+/**
+ * The submit for a task this worker saved attempts for, which `run` and `submit-proof --wait` both use, so the two
+ * never both deliver: under the task's delivery lock it waits on a submit sent before, and reads the board again, so
+ * the second to get there finds the task delivered and sends nothing. The board refuses a second delivery anyway; this
+ * keeps the two from racing for the wallet's nonce and from spending gas on a delivery that can only fail.
+ */
+export function submitOnce(network: Network, chain: Pick<ProofChain, "task" | "submit" | "landed">, account: Address, dir: string = stateDir()): WorkerChain["submit"] {
+  return async (task, resultHash, resultURI, sent) => {
+    let release: () => void;
+    try {
+      release = lock(deliveryLock(account, network, task.toString(), dir), () => undefined);
+    } catch (error) {
+      if (error instanceof LockHeld) throw new Error(`another process of this worker is delivering task ${task} just now`);
+      throw error;
+    }
+    try {
+      const before = readAttempts(account, network, task.toString(), dir)?.delivery;
+      if (before) {
+        const landed = await chain.landed(before.tx, 30_000);
+        if (landed) throw new NotWaiting(`The task was delivered by ${before.tx}`);
+        if (landed === undefined && Date.now() / 1000 - before.at < DROPPED_SEC) throw new Error(`the submit sent for task ${task} at ${when(BigInt(before.at))}, ${before.tx}, has not landed yet`);
+      }
+      const t = await chain.task(task);
+      if (t.status !== Status.Hired || t.model.toLowerCase() !== workerId(account)) throw new NotWaiting("The task no longer waits for a result");
+      return await chain.submit(task, resultHash, resultURI, (tx) => {
+        try {
+          saveDelivery(account, network, task.toString(), tx, dir);
+        } catch {
+          // Unrecorded, a second delivery still stops at its own board read once this one lands, and the board refuses it anyway.
+        }
+        sent(tx);
+      });
+    } finally {
+      release();
+    }
+  };
 }
