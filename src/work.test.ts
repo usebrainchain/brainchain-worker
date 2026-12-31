@@ -562,6 +562,115 @@ describe("work", () => {
     expect(second.chain.submit).toHaveBeenCalledWith(7n, keccak256(toBytes("paid work")), "https://brain.example/records/7.txt", expect.any(Function));
   });
 
+  describe("a brief that lists its parts", () => {
+    const listing = (names: string[], extra = "") =>
+      JSON.stringify({ title: "Release", brief: `Review the release.\n\n\`\`\`parts\n${names.join("\n")}\n\`\`\`${extra}`, levels: ["Great", "Fine", "Poor"], passIndex: 1 });
+    const listed = (deadline = 10_000n, names = ["Checklist", "Sign-off note"]) => [hiredTask(7n, deadline, listing(names))];
+    const HALF = "# Checklist\nAll done";
+    const WHOLE = `${HALF}\n\n# Sign-off note\nShip it`;
+    const answers = (...texts: (string | Error)[]) => async () => {
+      const next = texts.shift();
+      if (next === undefined) throw new Error("ran too often");
+      if (next instanceof Error) throw next;
+      return next;
+    };
+    const lines = (log: ReturnType<typeof vi.fn>) => log.mock.calls.map(([line]) => String(line));
+
+    it("delivers a result that has every part after one run", async () => {
+      const { chain, command, log, work } = setup(answers(WHOLE), { tasks: listed() });
+      expect((await work.round()).delivered).toBe(1);
+      expect(command.run).toHaveBeenCalledOnce();
+      expect(command.run.mock.calls[0]![0]).not.toContain("missing");
+      expect(chain.publish).toHaveBeenCalledWith(7n, WHOLE);
+      expect(lines(log).join("\n")).not.toContain("lacks");
+    });
+
+    it("runs the command once more for a missing part, names it, and delivers the fuller result", async () => {
+      const { chain, command, log, work } = setup(answers(HALF, WHOLE), { tasks: listed() });
+      expect(await work.round()).toEqual({ hired: 1, delivered: 1, failed: 0 });
+      const again = command.run.mock.calls[1]![0];
+      expect(again).toContain("Your last result had nothing under the parts named in missing.");
+      expect(again).toMatch(/"missing": \[\n\s+"Sign-off note"\n\s+\]/);
+      expect(command.run.mock.calls[1]![1]).toEqual({ BRAINCHAIN_TASK_ID: "7" });
+      expect(chain.publish.mock.calls).toEqual([[7n, WHOLE]]);
+      expect(lines(log)).toContain('task 7: the result lacks 1 of the 2 parts the brief lists ("Sign-off note"); running the command once more');
+      expect(lines(log).join("\n")).not.toContain("warning");
+    });
+
+    it("gives a program the missing parts as a list, on the second run only", async () => {
+      const { command, work } = setup(answers(HALF, WHOLE), { tasks: listed(), format: "json" });
+      await work.round();
+      const [first, second] = command.run.mock.calls.map(([input]) => JSON.parse(input) as Record<string, unknown>);
+      expect(first).not.toHaveProperty("missing");
+      expect(second).toEqual({ ...first, missing: ["Sign-off note"] });
+    });
+
+    it("delivers the fuller result with a warning when a part is still missing after two runs", async () => {
+      const names = ["Checklist", "Sign-off note", "Risks"];
+      for (const [first, second, best, left] of [
+        [HALF, WHOLE, WHOLE, '1 of the 3 parts the brief lists ("Risks")'],
+        [WHOLE, HALF, WHOLE, '1 of the 3 parts the brief lists ("Risks")'],
+        [HALF, "# Risks\nNone", HALF, '2 of the 3 parts the brief lists ("Sign-off note", "Risks")'],
+      ] as const) {
+        const { chain, command, log, work } = setup(answers(first, second), { tasks: listed(10_000n, names) });
+        expect(await work.round()).toEqual({ hired: 1, delivered: 1, failed: 0 });
+        expect(command.run).toHaveBeenCalledTimes(2);
+        expect(chain.publish.mock.calls).toEqual([[7n, best]]);
+        expect(lines(log)).toContain(`task 7: warning: after two runs the fuller result still lacks ${left}, and it is delivered as it is`);
+      }
+    });
+
+    it("delivers the first result when the second run fails or prints the worker's key", async () => {
+      for (const [second, why] of [
+        [new Error("The command exited with code 1"), "The command exited with code 1"],
+        [`${WHOLE} ${KEY}`, "private key"],
+      ] as const) {
+        const { chain, log, work } = setup(answers(HALF, second), { tasks: listed() });
+        expect(await work.round()).toEqual({ hired: 1, delivered: 1, failed: 0 });
+        expect(chain.publish.mock.calls).toEqual([[7n, HALF]]);
+        expect(lines(log).find((line) => line.includes("the second run failed"))).toContain(why);
+      }
+    });
+
+    it("starts no second run within five minutes of the deadline, and cuts one short that would run into them", async () => {
+      const late = setup(async (at) => (at(1_700n), HALF), { tasks: listed(2_000n) });
+      expect((await late.work.round()).delivered).toBe(1);
+      expect(late.command.run).toHaveBeenCalledOnce();
+      expect(lines(late.log).find((line) => line.includes("this close to the deadline"))).toContain('"Sign-off note"');
+
+      const texts = [HALF, WHOLE];
+      const close = setup(async (at) => (at(1_600n), texts.shift()!), { tasks: listed(2_000n) });
+      expect((await close.work.round()).delivered).toBe(1);
+      expect(close.command.run.mock.calls.map(([, , timeoutMs]) => timeoutMs)).toEqual([700_000, 100_000]);
+    });
+
+    it("starts no second run once a stop was asked for", async () => {
+      let stopping = false;
+      const { chain, command, log, work } = setup(async () => ((stopping = true), HALF), { tasks: listed(), stopping: () => stopping });
+      expect((await work.round()).delivered).toBe(1);
+      expect(command.run).toHaveBeenCalledOnce();
+      expect(chain.publish).toHaveBeenCalledWith(7n, HALF);
+      expect(lines(log).join("\n")).toContain("not run again during a stop");
+    });
+
+    it("still delivers when the chain's time cannot be read after the first run", async () => {
+      const { chain, command, work } = setup(answers(HALF), { tasks: listed() });
+      chain.now.mockResolvedValueOnce(1_000n).mockRejectedValueOnce(new Error("rpc down"));
+      expect((await work.round()).delivered).toBe(1);
+      // The wall clock stands in, and it is far past this task's deadline.
+      expect(command.run).toHaveBeenCalledOnce();
+    });
+
+    it("runs once for a list that cannot be used, and for a Lean task", async () => {
+      const lean = '\n\n```lean check\n{"commit":"4bd7b5d7e8f3c9a1b2c3d4e5f60718293a4b5c6d","decl":"Erdos1.erdos_1","kind":"proof"}\n```';
+      for (const text of [listing(["Checklist"]), listing(["Checklist", "Sign-off note"], lean)]) {
+        const { command, work } = setup(answers("theorem t : True := trivial"), { tasks: [hiredTask(7n, 10_000n, text)] });
+        expect((await work.round()).delivered).toBe(1);
+        expect(command.run).toHaveBeenCalledOnce();
+      }
+    });
+  });
+
   it("logs poster text without control characters", async () => {
     const title = "Haiku\x1b[2J\x1b[H\nnow\x07";
     const text = JSON.stringify({ title, brief: "b", levels: ["a"], passIndex: 0 });

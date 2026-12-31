@@ -87,14 +87,16 @@ const COMMAND_USAGE: Record<string, string> = {
                                             Do every task BrainChain hires the worker for: the command reads
                                             the task on stdin and prints the deliverable on stdout, within
                                             --timeout minutes (20 by default, at most 1440). It logs how
-                                            each task settles. --mint also mints the Proof of each task it is
-                                            paid for. --try rehearses before the first hire: it runs the
-                                            command once on a sample task, through the same steps as a hired
-                                            task, prints what it would deliver or the check that failed, and
-                                            delivers nothing. It needs no stake and no join, and exits 1 on a
-                                            failed check. --once does one pass and exits 0, or 1 when a task
-                                            failed or was left too close to its deadline, or the chain could not
-                                            be read. A worker that never applied is refused with exit code 1.`,
+                                            each task settles. When a brief lists the parts of its result and
+                                            some are missing, the command runs once more before the delivery.
+                                            --mint also mints the Proof of each task it is paid for. --try rehearses
+                                            before the first hire: it runs the command once on a sample task,
+                                            through the same steps as a hired task, prints what it would deliver or
+                                            the check that failed, and delivers nothing. It needs no stake and no
+                                            join, and exits 1 on a failed check. --once does one pass and exits 0,
+                                            or 1 when a task failed or was left too close to its deadline, or the
+                                            chain could not be read. A worker that never applied is refused with
+                                            exit code 1.`,
   "submit-proof": `  brainchain-worker submit-proof <task> --file <path> [--wait] [--dry] [--checker <url>]
                                             Send a Lean proof attempt, signed with the worker's key, to an open
                                             Lean task. Only staked and allowed workers may send one, and never the
