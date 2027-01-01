@@ -363,6 +363,42 @@ describe("task", () => {
   });
 });
 
+describe("retiredStakes", () => {
+  const account = privateKeyToAccount(`0x${"4f".repeat(32)}`);
+  const worker = { staked: 250_000n * 10n ** 18n, unstaking: 0n, unlocksAt: 0n, price: 200_000n, registered: true };
+
+  async function read(network: typeof MAINNET) {
+    const asked: string[] = [];
+    const rpc = await mockRpc((request) => {
+      if (request.method === "eth_chainId") return "0x430e7";
+      if (request.method !== "eth_call") return "0x";
+      asked.push((request.params[0] as { to: string }).to.toLowerCase());
+      return encodeFunctionResult({ abi: workerStakingAbi, functionName: "get", result: worker });
+    });
+    try {
+      const stakes = await createChain({ ...network, rpc: rpc.url }, account).retiredStakes();
+      return { releases: stakes.map((s) => s.release), asked };
+    } finally {
+      rpc.close();
+    }
+  }
+
+  it("leaves out a retired set that stakes on this set's contract, as 3.6.0 does on 3.7.0's, so its stake is not shown twice", async () => {
+    const { releases, asked } = await read(MAINNET);
+    expect(MAINNET.retired!.map((r) => r.release)).toContain("3.6.0");
+    expect(releases).toEqual(["3.5.0", "3.4.0", "3.3.0"]);
+    expect(asked.sort()).toEqual(MAINNET.retired!.slice(1).map((r) => r.staking.toLowerCase()).sort());
+  });
+
+  it("reads a contract two retired sets share once, under the later of them", async () => {
+    const [, older, ...rest] = MAINNET.retired!;
+    const network = { ...MAINNET, retired: [{ ...older!, release: "3.5.1", taskBoard: "0x00000000000000000000000000000000000000B2" as Address }, older!, ...rest] };
+    const { releases, asked } = await read(network);
+    expect(releases).toEqual(["3.5.1", "3.4.0", "3.3.0"]);
+    expect(asked).toHaveLength(3);
+  });
+});
+
 describe("settlement", () => {
   const account = privateKeyToAccount(`0x${"4f".repeat(32)}`);
   const id = workerId(account.address);

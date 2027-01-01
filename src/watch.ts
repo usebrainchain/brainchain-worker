@@ -1,4 +1,5 @@
 import type { DecisionReport } from "brainchain-verify";
+import { NETWORKS, type ContractSet } from "brainchain-verify/deployments";
 import { concat, createPublicClient, createWalletClient, keccak256, parseAbi, toBytes, type Address, type Hex, type PrivateKeyAccount } from "viem";
 
 import { brainchainTransport, executorAbi, reason } from "./chain.js";
@@ -145,6 +146,20 @@ export async function requireWatcher(chain: WatchChain, log: (line: string) => v
   if (watcher !== undefined && watcher.toLowerCase() !== chain.account.toLowerCase()) {
     throw new Error(`This key cannot veto: the gate's watcher is ${watcher}, not ${chain.account}. Set BRAINCHAIN_WORKER_KEY to the watcher's key, or run watch without --veto.`);
   }
+}
+
+/**
+ * The sets brainchain-verify knows on this network, active first, and among them the one whose log the worker watches,
+ * which its decisions are checked against. The brain's signed network.json is checked against the active set's brain,
+ * so a worker keeps verifying its log's decisions after BrainChain moves to a set that brainchain-verify lists. A log
+ * brainchain-verify does not know is a newer set than it lists, and is taken as the active one.
+ */
+export function decisionSets(network: Network, known: readonly ContractSet[] = NETWORKS[network.id].sets): { sets: ContractSet[]; set: ContractSet } {
+  const { taskBoard, executor, log } = network.contracts;
+  const set = known.find((s) => s.log.toLowerCase() === log.toLowerCase());
+  if (set) return { sets: [...known], set };
+  const own: ContractSet = { key: network.release, release: network.release, fromBlock: Number(network.fromBlock), board: taskBoard, log, executor };
+  return { sets: [own, ...known], set: own };
 }
 
 /**

@@ -619,7 +619,9 @@ export function createChain(network: Network, account: PrivateKeyAccount, store:
     withdraw: (at: Address = staking) => send({ address: at, abi: workerStakingAbi, functionName: "withdraw" }),
     /** Stake left on earlier sets' contracts, which this set's reads do not see. */
     async retiredStakes() {
-      const sets = network.retired ?? [];
+      // A set can keep an earlier set's staking contract, as 3.7.0 kept 3.6.0's, so each contract is read once and never this set's own.
+      const contracts = [staking, ...(network.retired ?? []).map((s) => s.staking)].map((a) => a.toLowerCase());
+      const sets = (network.retired ?? []).filter((s, i) => contracts.indexOf(s.staking.toLowerCase()) === i + 1);
       const stakes = await Promise.all(sets.map((s) => client.readContract({ address: s.staking, abi: workerStakingAbi, functionName: "get", args: [account.address] })));
       return sets.flatMap((s, i) => (stakes[i]!.staked > 0n || stakes[i]!.unstaking > 0n ? [{ ...s, w: stakes[i]! }] : []));
     },

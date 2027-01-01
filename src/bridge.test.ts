@@ -12,7 +12,7 @@ import { MAINNET, TESTNET } from "./network.js";
 const ACCOUNT: Address = "0x00000000000000000000000000000000000000C1";
 const TX: Hex = `0x${"fe".repeat(32)}`;
 const { taskBoard, staking, bonds, executor, registry, log } = MAINNET.contracts;
-/** The active set as BrainChain's service names it once set 3.6.0 is active: this release's pins. */
+/** The active set as BrainChain's service names it once set 3.7.0 is active: this release's pins. */
 const PINNED: ActiveSet = { contracts: { TaskBoard: taskBoard, WorkerStaking: staking, ProposalBonds: bonds, DecisionExecutor: executor, ModelRegistry: registry, DecisionLog: log } };
 
 function fakeChain(options: { eth?: bigint; stake?: bigint; bounty?: bigint; cost?: bigint; staked?: Address } = {}) {
@@ -293,11 +293,20 @@ describe("the release BrainChain names active", () => {
     const previous = MAINNET.retired![0]!;
     chain.activeSet = vi.fn(async () => ({ contracts: { ...PINNED.contracts, TaskBoard: previous.taskBoard, WorkerStaking: previous.staking } }));
     expect(await stakeProblem(MAINNET, chain)).toBe(
-      "BrainChain still names set 3.5.0 active, and this release of brainchain-worker stakes on set 3.6.0, which is not active yet. " +
-        `https://brain.usebrainchain.com/network.json names the active set; run it again once that lists set 3.6.0's WorkerStaking, ${staking}`,
+      "BrainChain still names set 3.6.0 active, and this release of brainchain-worker stakes on set 3.7.0, which is not active yet. " +
+        `https://brain.usebrainchain.com/network.json names the active set; run it again once that lists set 3.7.0's TaskBoard, ${taskBoard}`,
     );
     await expect(run(chain, "stake", "1000")).rejects.toThrow(/Nothing was sent\.$/);
     expect(sent).toEqual([]);
+  });
+
+  it("says to update when a later set keeps this set's staking contract, which an earlier set shares too", async () => {
+    const { chain } = fakeChain();
+    expect(MAINNET.retired![0]!.staking).toBe(staking);
+    chain.activeSet = vi.fn(async () => ({ contracts: { ...PINNED.contracts, TaskBoard: OTHER } }));
+    expect(await stakeProblem(MAINNET, chain)).toBe(
+      `BrainChain names ${OTHER} as the active TaskBoard, and this release of brainchain-worker pins ${taskBoard}, so it is for an earlier set. Update with npx brainchain-worker@latest`,
+    );
   });
 
   it("refuses when the service cannot be read, unless the caller falls back to the chain", async () => {
@@ -326,7 +335,7 @@ describe("the release BrainChain names active", () => {
   });
 
   it("reads the active set from the service's network.json, for this chain only", async () => {
-    const manifest = (chainId: number) => ({ manifest: { chainId, activeSet: { fromBlock: 2787, contracts: { ...PINNED.contracts, Extra: 7 } } }, signed: "", signature: "0x" });
+    const manifest = (chainId: number) => ({ manifest: { chainId, activeSet: { fromBlock: 10450, contracts: { ...PINNED.contracts, Extra: 7 } } }, signed: "", signature: "0x" });
     const asked: string[] = [];
     const fetcher = (body: unknown, status = 200) =>
       vi.fn(async (url: string | URL | Request) => {

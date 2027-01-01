@@ -263,12 +263,13 @@ function releaseProblem(network: Network, active: ActiveSet): string | undefined
   ];
   const differ = pins.filter(([name, pinned]) => !same(active.contracts[name] ?? "", pinned));
   if (differ.length === 0) return undefined;
-  const named = active.contracts.WorkerStaking ?? "";
-  const earlier = network.retired?.find((set) => same(set.staking, named));
+  // By the board, which each set has its own of: a set can keep an earlier set's staking contract.
+  const named = active.contracts.TaskBoard ?? "";
+  const earlier = network.retired?.find((set) => same(set.taskBoard, named));
   if (earlier) {
     return (
       `BrainChain still names set ${earlier.release} active, and this release of brainchain-worker stakes on set ${network.release}, which is not active yet. ` +
-      `${network.service}/network.json names the active set; run it again once that lists set ${network.release}'s WorkerStaking, ${staking}`
+      `${network.service}/network.json names the active set; run it again once that lists set ${network.release}'s TaskBoard, ${taskBoard}`
     );
   }
   const [name, pinned] = differ[0]!;
