@@ -15,31 +15,33 @@ describe("resolveNetwork", () => {
     expect(resolveNetwork({ BRAINCHAIN_NETWORK: " Testnet " })).toEqual(TESTNET);
   });
 
-  it("resolves mainnet to the 3.6.0 set, which stakes the BRAIN of the move", () => {
+  it("resolves mainnet to the 3.7.0 set, which stakes on the 3.6.0 set's contract", () => {
     const network = resolveNetwork(mainnet);
     expect(network).toMatchObject({
+      release: "3.7.0",
       name: "BrainChain",
       chainId: 274663,
       rpc: "https://rpc.usebrainchain.com",
       service: "https://brain.usebrainchain.com",
-      fromBlock: 2787n,
+      fromBlock: 10450n,
       explorer: "https://usebrainchain.com",
       stakeSymbol: "BRAIN",
       bountySymbol: "USDG",
     });
     expect(network.contracts).toEqual({
-      taskBoard: "0xf72857aABB25Fe1393b57d2356A090A7000ED13e",
+      taskBoard: "0xA5645907327Fe38667e3669f232bed4f146aC49B",
       staking: "0x1FD895474772081B20914839a9dD9042bCB60Ff0",
-      bonds: "0xfEFE2AEd07a28792fe395B07235c3d949be808f0",
-      executor: "0x0eDd6c7dC362BC8ee4601A09d72eB7c651FcD88f",
-      gate: "0x3e5e23a5fF6548958ab3dDf42c51A59713cE550C",
-      registry: "0xceF60eE00778ba0d7511c13f2c2F26333Eb22acb",
+      bonds: "0x645205b77961cb21930FB481C940e3D462C423Ab",
+      executor: "0xd23c314DFB2F3B2fd759D38c16444837940ee641",
+      gate: "0xeBB951BeBB601058C07447fFf843DE52518B8D46",
+      registry: "0x221cf946f5d20c57B61d8aF67bD4AdCfD7bF6678",
       stakeToken: "0x1d909E933A7743b29e13387fB34cB29608c3833F",
       bountyToken: "0x8eBFEce96c0AeF7Fd23425D846a302a552c8c451",
-      log: "0x53e0137e45C8bAc1018802aD36060cDda3B159F0",
+      log: "0x664C6B5fD144b3f6FAEaF3a8e61187382Dcf6193",
     });
     expect(network.bridge?.tokens).toEqual({ stake: "0x42b96dbc55e79E930d866c1eE486A342366546BC", bounty: "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168" });
     expect(network.retired?.map((r) => [r.release, r.taskBoard, r.staking])).toEqual([
+      ["3.6.0", "0xf72857aABB25Fe1393b57d2356A090A7000ED13e", "0x1FD895474772081B20914839a9dD9042bCB60Ff0"],
       ["3.5.0", "0x44b8464342Bbfb9B565FAE494DfDefa37D33A211", "0xa4351E2b84eb634E93D9082907B2d0D3Aa91B98F"],
       ["3.4.0", "0x8385bb4b8990411CcdD8e851B2676da1A4C1f3C4", "0x21Fe66c04da07f85D855E9920251Df7d584c3D9F"],
       ["3.3.0", "0x72C890AA996bF7efcA88e3F5063B626560215160", "0x0fb02559e704549794EdF3FBBBe91DB88bB849ee"],
