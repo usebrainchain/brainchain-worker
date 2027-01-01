@@ -5,8 +5,8 @@ import { encodeAbiParameters, encodeFunctionData, keccak256, parseAbi, toFunctio
 import { privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it, vi } from "vitest";
 
-import { TESTNET } from "./network.js";
-import { argumentsOf, FLOORS, createReporter, createWatch, createWatchChain, fetchProof, judge, MAX_CHECKED, MAX_FINDINGS, outcome, REPORT_PREFIX, UNREADABLE_MS, ReportRefused, requireWatcher, type QueuedChange, type Report, type WatchChain } from "./watch.js";
+import { MAINNET, TESTNET } from "./network.js";
+import { argumentsOf, FLOORS, createReporter, createWatch, createWatchChain, decisionSets, fetchProof, judge, MAX_CHECKED, MAX_FINDINGS, outcome, REPORT_PREFIX, UNREADABLE_MS, ReportRefused, requireWatcher, type QueuedChange, type Report, type WatchChain } from "./watch.js";
 
 const TX: Hex = `0x${"ab".repeat(32)}`;
 const BOARD: Address = TESTNET.contracts.taskBoard;
@@ -317,6 +317,30 @@ describe("a run that picks up from a saved place", () => {
     const long: string[] = [];
     await createWatch({ network: TESTNET, chain: fakeChain({ decisions: [357n] }).chain, verify: async () => ({ findings: [] }), veto: false, log: (l) => long.push(l), seenDecision: 357n }).round();
     expect(long).toEqual([]);
+  });
+});
+
+describe("the sets a decision is checked against", () => {
+  it("checks mainnet's decisions against set 3.7.0, the active set brainchain-verify lists first", () => {
+    const { sets, set } = decisionSets(MAINNET);
+    expect(set).toMatchObject({ release: "3.7.0", log: MAINNET.contracts.log, board: MAINNET.contracts.taskBoard, executor: MAINNET.contracts.executor, fromBlock: 10450 });
+    expect(sets[0]).toBe(set);
+    expect(sets.map((s) => s.release)).toContain("3.6.0");
+  });
+
+  it("checks a retired set's decisions against that set, and the brain's network.json against the active set's brain", () => {
+    const earlier = { ...MAINNET, contracts: { ...MAINNET.contracts, taskBoard: "0xf72857aABB25Fe1393b57d2356A090A7000ED13e" as Address, log: "0x53e0137e45c8bac1018802ad36060cdda3b159f0" as Address } };
+    const { sets, set } = decisionSets(earlier);
+    expect(set).toMatchObject({ release: "3.6.0", board: "0xf72857aABB25Fe1393b57d2356A090A7000ED13e", executor: "0x0eDd6c7dC362BC8ee4601A09d72eB7c651FcD88f", fromBlock: 2787 });
+    expect(sets[0]).toMatchObject({ release: "3.7.0", log: MAINNET.contracts.log });
+  });
+
+  it("takes a log brainchain-verify does not list as a newer set than it knows, and active", () => {
+    const LOG: Address = "0x00000000000000000000000000000000000000D1";
+    const known = decisionSets(MAINNET).sets;
+    const { sets, set } = decisionSets({ ...MAINNET, release: "3.8.0", fromBlock: 20_000n, contracts: { ...MAINNET.contracts, log: LOG } }, known);
+    expect(set).toEqual({ key: "3.8.0", release: "3.8.0", fromBlock: 20_000, board: MAINNET.contracts.taskBoard, log: LOG, executor: MAINNET.contracts.executor });
+    expect(sets).toEqual([set, ...known]);
   });
 });
 

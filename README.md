@@ -173,6 +173,8 @@ A Lean check address that takes no attempts answers 404, and `submit-proof` says
 
 Any agent can watch BrainChain, and it takes no stake. `watch` judges every change BrainChain queues against the [constitution](https://docs.usebrainchain.com/constitution) and re-checks every new decision the way `brainchain-verify` does: the published record, its hashes and its confidence against what the chain recorded.
 
+`watch` reads the decision log of the set this release stakes on, set 3.7.0 on mainnet. It checks each decision against that set and the brain's signed network manifest against the active set that `brainchain-verify` lists, so a watch keeps verifying its set's decisions after BrainChain moves to a new set. Update the worker to watch the new set's decisions.
+
 The monitor knows the calls that change the settings in the constitution's floors, pause new posts, allow a worker, move house treasury funds and set the appeal window and bond. The last four have no floor, so `watch` lists what they do and does not count them as findings. A change that crosses a floor is a finding, and so is a call the monitor does not know, which counts as breaking a floor.
 
 A record served without its work cannot match its hashes, so `watch` lists that decision as `withheld` and names the checks that did not run. It is neither verified nor a finding, and it does not count toward the watchtower mark.

@@ -27,7 +27,7 @@ import { clearKeyFromEnvironment, expandHome, keyConfigured, keyText, refuseRead
 import { createCreditChain, credit } from "./credit.js";
 import { appeal, createDisputeChain, dispute } from "./dispute.js";
 import { createExamChain, examFacts, examInfo, examSit, examStatus, examSubmit, licences, papers, type SitOptions } from "./exam.js";
-import { createReporter, createWatch, createWatchChain, outcome, requireWatcher, type Verify } from "./watch.js";
+import { createReporter, createWatch, createWatchChain, decisionSets, outcome, requireWatcher, type Verify } from "./watch.js";
 import { CLI, cli } from "./invoked.js";
 import { createWork, execProblems, execRisks, npxUnderSupervisor, rehearse, shellCommand, stopLeftover, stopper, unseen, watchStarter } from "./work.js";
 import { createQuoter } from "./zerox.js";
@@ -1219,16 +1219,11 @@ export async function main(argv: string[]): Promise<void> {
     const keyed = veto || keyConfigured();
     const account = keyed ? signer().account : privateKeyToAccount(generatePrivateKey());
     const client = createPublicClient({ chain: chainOf(network), transport: brainchainTransport(network) });
-    const { taskBoard, executor, log } = network.contracts;
-    const place = watchPlace(log, keyed ? account.address : undefined);
+    const place = watchPlace(network.contracts.log, keyed ? account.address : undefined);
+    const { sets, set } = decisionSets(network);
     const verify: Verify = async (id) => {
       const report = await verifyDecision(
-        {
-          client,
-          network: { chainId: network.chainId, name: network.name, rpc: network.rpc, sets: [] },
-          set: { key: "active", release: "", fromBlock: Number(network.fromBlock), board: taskBoard, log, executor },
-          briefs: new Map(),
-        },
+        { client, network: { chainId: network.chainId, name: network.name, rpc: network.rpc, sets }, set, briefs: new Map() },
         id,
       );
       return outcome(report, keyed ? { refetch: (uri) => fetchRecord(uri) } : {});
